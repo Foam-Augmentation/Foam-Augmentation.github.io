@@ -123,10 +123,10 @@ export function loadVendorBundle(bridge: PrusaSlicerBridge | undefined = getPrus
 /**
  * Writes a part as binary STL in printer coordinates: its baked geometry moved by its offset.
  *
- * @param {RegularPart} part The part.
+ * @param {{ mesh: THREE.Mesh, offset?: THREE.Vector3 }} part The part.
  * @returns {Uint8Array} The STL file.
  */
-function partToStl(part: RegularPart): Uint8Array {
+export function partToStl(part: { mesh: THREE.Mesh, offset?: THREE.Vector3 }): Uint8Array {
     const geometry = part.mesh.geometry.clone();
     if (part.offset) {
         geometry.translate(part.offset.x, part.offset.y, part.offset.z);

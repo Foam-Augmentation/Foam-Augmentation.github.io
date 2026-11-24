@@ -309,8 +309,31 @@ export const PRUSA_ONLY_REGULAR_KEYS: readonly RegularKey[] = [
   'filamentProfile',
 ];
 
+/** How a Foam Print is supported (`EverydayModel.supportConfig`, see foamSupports.ts). */
+export const SUPPORT_SPECS = {
+  supports: {
+    type: 'enum',
+    label: 'Supports',
+    tip: `Where supports are printed under the overhangs of the Foam Print. Build Plate Only never puts supports on top of the object itself. PrusaSlicer works the supports out, so they need the desktop app with PrusaSlicer.`,
+    options: SUPPORT_MODES,
+    optionLabels: { none: 'None', buildplate: 'Build Plate Only', everywhere: 'Everywhere' },
+  } as EnumSpec,
+  supportStyle: {
+    type: 'enum',
+    label: 'Support Style',
+    tip: 'Grid: a sturdy block, easy to remove. Snug: hugs the overhang and uses less material. Organic: branching trees that touch the object only where needed.',
+    options: SUPPORT_STYLES,
+    optionLabels: { grid: 'Grid', snug: 'Snug', organic: 'Organic (Tree)' },
+  } as EnumSpec,
+  supportThreshold: num('Overhang Threshold (°)', 0, 90, 1, 'Surfaces flatter than this angle, measured from the bed, get support; steeper ones are printed without. 0 lets PrusaSlicer decide from how far each layer overhangs the one below.', true),
+  supportExtruder: num('Support Extruder', 0, 9, 1, 'Which extruder prints the supports (0 is the first one, which prints the foam). Load it with a material the foam does not stick to, such as PLA. Its temperature and nozzle come from Printer Settings › Extruders.', true, [0, 4]),
+  supportSpeed: num('Support Speed (mm/min)', 60, 12000, 10, 'Speed of the print head while it prints the supports.', false, [300, 6000]),
+  supportGap: num('Support Gap (mm)', 0, 20, 0.1, 'How far the supports keep from the sides of the object. Closer than about 2 mm, the supports and the walls beside them have to be built up together a layer at a time, with a tool change each time.', false, [0, 5]),
+} as const;
+
 export type SettingKey = keyof typeof SETTING_SPECS;
 export type RegularKey = keyof typeof REGULAR_SPECS;
+export type SupportKey = keyof typeof SUPPORT_SPECS;
 export type ExtruderKey = keyof typeof EXTRUDER_SPECS;
 export type ModelKey = keyof typeof MODEL_SPECS;
 export type InitialKey = keyof typeof INITIAL_SPECS;

@@ -30,6 +30,8 @@ import {
     ShellWall,
     wallOverhang,
     keepAwayFrom,
+    buildSupportRegionTree,
+    type SupportIslandInput,
 } from '../utils/TreeSlicer';
 import { notify } from '../gui/notify';
 import { FEATURE, type PathPoint } from './pathTypes';
@@ -170,7 +172,9 @@ function fillToolpath(
         newPath.push(point);
         const dist = point.point.distanceTo(nextPoint.point);
 
-        if (dist > fillDist) {
+        // A move whose filament an outside slicer worked out (PrusaSlicer's supports) is kept
+        // whole: points in between would each be extruded on top of the move's full amount.
+        if (dist > fillDist && nextPoint.extrusion === undefined) {
             // A travel move that starts or ends on a helper point (purge tower, approach) is itself
             // only an approach: its in-between points can be far above the model, so they must not
             // be mistaken for model points or for part of the tower.
@@ -841,6 +845,26 @@ function makeChunkPath(
     // Layer 0 starts at the bottom of the mesh as it is placed (scaled and rotated), not of its raw geometry.
     const modelHeight = height ?? context.minZ;
     const layerOf = (z: number) => Math.floor((z - modelHeight + LAYER_INDEX_TOLERANCE) / stackDeltaZ);
+
+    // A chunk of supports prints what PrusaSlicer worked out, as it is. Each island counts as
+    // part of the foam layer its bottom is in.
+    if (chunk.regions[0]?.support) {
+        const supportPath: PathPoint[] = [];
+        for (const region of chunk.regions) {
+            printedRegions.add(region.id);
+            const layer = Math.max(0, layerOf(region.height));
+            for (const point of region.support!.path) {
+                supportPath.push({
+                    ...point,
+                    point: point.point.clone().add(modelObj.mesh.position),
+                    preGcode: point.preGcode && [...point.preGcode],
+                    layer,
+                });
+            }
+        }
+        return supportPath;
+    }
+
     const initialOffset = modelObj.initialOffset;
     let count = 0;
     const isFirstChunkPrinted = printedRegions.size === 0;
@@ -1674,6 +1698,12 @@ export interface FoamToolpathOptions {
      * parts printed earlier in the same file. Left out, only what this toolpath prints counts.
      */
     minimumSafeZ?: number;
+    /**
+     * The supports of each Foam Print, by object id, in printer coordinates (see
+     * sliceFoamSupports). They are printed by the object's support extruder
+     * (`supportConfig.supportExtruder`), in turn with the object's foam and walls.
+     */
+    supports?: Map<number, SupportIslandInput[]>;
 }
 
 /**
@@ -1739,6 +1769,8 @@ export function generateFoamToolpath(
     let boundaryPath: PathPoint[] = [];
     const models = new Map<EverydayModel, ModelContext>();
     const shellLayerHeight = printer.shellLayerHeight;
+    // Whether a support is printed by another extruder than the foam's, so tools are changed.
+    let supportToolChanges = false;
 
     modelObjs.forEach(modelObj => {
         assertPositive(modelObj.toolpathConfig.deltaZ, `Layer thickness (deltaZ) of "${modelObj.name}"`);
@@ -1832,18 +1864,41 @@ export function generateFoamToolpath(
         const threadDiameters = printer.extruders.map((_, i) => printer.threadDiameter(i));
         const stackDeltaZ = modelObj.toolpathConfig.deltaZ;
         const minZ = bbox.min.z;
+
+        // The supports PrusaSlicer worked out, moved into the model's own coordinates.
+        const islands = options.supports?.get(modelObj.objectId) ?? [];
+        const supportExtruder = modelObj.supportConfig?.supportExtruder ?? 0;
+        const supportLineWidth = (printer.extruders[supportExtruder] ?? printer.extruders[0]).nozzleDiameter;
+        const supportRoots = islands.length
+            ? buildSupportRegionTree(islands.map(island => ({
+                ...island,
+                z: island.z - modelObj.mesh.position.z,
+                area: {
+                    outer: island.area.outer.map(p => p.clone().sub(modelObj.mesh.position)),
+                    holes: island.area.holes.map(hole => hole.map(p => p.clone().sub(modelObj.mesh.position))),
+                },
+                path: island.path.map(p => ({ ...p, point: p.point.clone().sub(modelObj.mesh.position) })),
+            })), supportExtruder)
+            : [];
+        if (supportRoots.length && supportExtruder !== 0) supportToolChanges = true;
+
         chunkSources.push({
-            roots: regionTree,
+            roots: [...regionTree, ...supportRoots],
             position: modelObj.mesh.position,
             settings: settingsOf,
             modelObj,
-            tipOffset: region => region.shell
+            // A support is printed with the nozzle on top of its layer, like a wall.
+            tipOffset: region => region.support
+                ? region.support.thickness
+                : region.shell
                 ? shellLayerHeight
                 : foamClearance(region, modelObj, minZ, settingsOf(region.extruder), threadDiameters).nozzleHeight,
-            thickness: region => region.shell ? shellLayerHeight : stackDeltaZ,
+            thickness: region => region.support ? region.support.thickness : region.shell ? shellLayerHeight : stackDeltaZ,
             // A shell line is one nozzle diameter wide; foam is as wide as its coils, from a path
             // that is kept away from the walls.
-            reach: region => region.shell
+            reach: region => region.support
+                ? supportLineWidth / 2
+                : region.shell
                 ? shellLineWidth / 2
                 : foamReach(region, modelObj, context, minZ, settingsOf(region.extruder), threadDiameters),
         });
@@ -1864,7 +1919,8 @@ export function generateFoamToolpath(
             shellLayerHeight,
             models,
         },
-        undefined,
+        // Changing to the support tool and back is what the purge tower is for.
+        supportToolChanges && printer.purgeTower ? makePurgeTowerSpec(printer) : undefined,
         0,
         undefined,
         options.minimumSafeZ,

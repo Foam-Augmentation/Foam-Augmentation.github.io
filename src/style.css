@@ -472,6 +472,8 @@ body {
 
 /* each kind of object shows only the settings that apply to it */
 .everyday-model-item.kind-augment .regular-folder,
+.everyday-model-item.kind-augment .support-folder,
+.everyday-model-item.kind-regular .support-folder,
 .everyday-model-item.kind-foam .regular-folder,
 .everyday-model-item.kind-foam .params-folder-sense,
 .everyday-model-item.kind-foam .bump-folder,

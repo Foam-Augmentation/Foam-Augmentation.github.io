@@ -6,6 +6,7 @@ import { dropMeshToBed, placeNewMesh } from '../gui/placement';
 import { FoamModel, EverydayModel, ObjectKind } from '../types/modelTypes';
 import { applyModelAppearance, DEFAULT_REGULAR_SETTINGS, newObjectId } from '../gui/modelActions';
 import { MeshBVH } from 'three-mesh-bvh';
+import { DEFAULT_FOAM_SUPPORT_CONFIG } from '../toolpath/foamSupports';
 import { notify } from '../gui/notify';
 
 // How far above the top of the augment mesh the downward sampling rays start (mm).
@@ -324,6 +325,7 @@ export function addModelFromGeometry(
                 name,
                 kind,
                 regularConfig: { ...DEFAULT_REGULAR_SETTINGS },
+                supportConfig: { ...DEFAULT_FOAM_SUPPORT_CONFIG },
                 mesh,
                 geometry,
                 transformType: 'move',
@@ -469,6 +471,7 @@ export function duplicateModel(visualizer: Visualizer, source: EverydayModel, co
         }) as EverydayModel;
         // Into the objects the copy's controls are bound to, not replacing them.
         Object.assign(copy.regularConfig, structuredClone(source.regularConfig));
+        Object.assign(copy.supportConfig ??= { ...DEFAULT_FOAM_SUPPORT_CONFIG }, structuredClone(source.supportConfig ?? DEFAULT_FOAM_SUPPORT_CONFIG));
         Object.assign(copy.toolpathConfig, structuredClone(source.toolpathConfig));
         Object.assign(copy.initialConfig, structuredClone(source.initialConfig));
         copy.initialOffset = source.initialOffset;

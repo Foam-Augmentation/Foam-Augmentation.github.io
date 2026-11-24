@@ -71,6 +71,19 @@ export interface SliceRegion {
     footprint?: PolygonWithHoles;
     /** For a shell region: where its wall is (see ShellWall). */
     wall?: ShellWall;
+    /** For a region of a Foam Print's supports: what PrusaSlicer prints there (see SupportPrint). */
+    support?: SupportPrint;
+}
+
+/**
+ * One island of one layer of a Foam Print's supports, as PrusaSlicer printed it. The region it
+ * belongs to is the area its lines cover; its height is the bottom of its layer.
+ */
+export interface SupportPrint {
+    /** The moves, in the region's coordinates, as PrusaSlicer wrote them. Starts with a travel. */
+    path: PathPoint[];
+    /** How thick (mm) its layer is: the moves are printed this far above the region's height. */
+    thickness: number;
 }
 
 /**
@@ -1511,7 +1524,8 @@ export function buildChunkForest(
 
       // A shell only has to wait for foam it rests on. A wall that leans over foam is held up by
       // the wall under it and goes first: the foam nozzle then passes over it.
-      const covers = slot.region.shell && !other.region.shell
+      // Supports are not foam: a wall over them waits for them like anything else that is under it.
+      const covers = slot.region.shell && !other.region.shell && !other.region.support
         ? slot.source === other.source && (slot.node.shellDependentRegions?.has(other.region.id) ?? false)
         : other.z < slot.z - HEIGHT_EPSILON && materialOverlaps(slot, other);
       if (covers) return false;
@@ -2813,4 +2827,101 @@ export function traceBoundaryLoops(
   }
 
   return loops;
+}
+
+
+/**
+ * The area the lines of one layer of supports cover, split into islands. Each line is widened to
+ * a band `halfWidth + closing` to either side, so lines up to `2 * closing` apart join into one
+ * area, and the result is shrunk by `closing` again.
+ *
+ * @param {LineSegment[]} lines The lines, as printed. Only x and y are used.
+ * @param {number} halfWidth Half the width of a printed line (mm).
+ * @param {number} closing How far (mm) gaps between lines are bridged (see above).
+ * @param {number} z The height to give the points.
+ * @returns {PolygonWithHoles[]} The islands. Empty if there are no lines.
+ */
+export function supportAreas(lines: LineSegment[], halfWidth: number, closing: number, z: number): PolygonWithHoles[] {
+  if (!lines.length) return [];
+  const co = new ClipperLib.ClipperOffset(CLIPPER_MITER_LIMIT, ARC_TOLERANCE * CLIPPER_SCALE);
+  for (const { start, end } of lines) {
+    const path = toClipperPath([start, end]);
+    if (path[0].X === path[1].X && path[0].Y === path[1].Y) path[1] = { X: path[1].X + 1, Y: path[1].Y };
+    co.AddPath(path, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etOpenRound);
+  }
+  const grown: ClipperLib.Paths = [];
+  co.Execute(grown, (halfWidth + closing) * CLIPPER_SCALE);
+  return polygonsFromPaths(executeOffset(grown, -closing), z);
+}
+
+
+/** One island of one layer of supports, in a model's own coordinates (see supportAreas). */
+export interface SupportIslandInput {
+  /** Height (mm) the island's moves are printed at: the top of its layer. */
+  z: number;
+  /** Thickness (mm) of its layer. */
+  thickness: number;
+  /** The area its lines cover. */
+  area: PolygonWithHoles;
+  /** The moves (see SupportPrint.path). */
+  path: PathPoint[];
+}
+
+let supportRegionCount = 0;
+
+/**
+ * Turns a model's support islands into a region tree the chunk builder can order together with
+ * the model's own regions. Each island's parent is an island of the layer below that it overlaps,
+ * so a column of support is one stack; an island with nothing of the supports under it (on the
+ * bed, or on the model) is a root.
+ *
+ * @param {SupportIslandInput[]} islands The islands, in the model's coordinates.
+ * @param {number} extruder The extruder that prints the supports.
+ * @returns {RegionNode[]} The root nodes.
+ */
+export function buildSupportRegionTree(islands: SupportIslandInput[], extruder: number): RegionNode[] {
+  const sorted = islands.slice().sort((a, b) => a.z - b.z);
+  const nodes: RegionNode[] = [];
+  let previous: RegionNode[] = [];
+  let currentKey: number | undefined;
+  let current: RegionNode[] = [];
+  let layer = -1;
+  for (const island of sorted) {
+    const key = Math.round(island.z * 10000);
+    if (key !== currentKey) {
+      if (current.length) previous = current;
+      current = [];
+      currentKey = key;
+      layer++;
+    }
+    const height = island.z - island.thickness;
+    const contour = island.area.outer.map(p => new THREE.Vector3(p.x, p.y, height));
+    const holes = island.area.holes.map(hole => hole.map(p => new THREE.Vector3(p.x, p.y, height)));
+    const min = new THREE.Vector3(Infinity, Infinity, height);
+    const max = new THREE.Vector3(-Infinity, -Infinity, height);
+    for (const p of contour) {
+      min.x = Math.min(min.x, p.x); min.y = Math.min(min.y, p.y);
+      max.x = Math.max(max.x, p.x); max.y = Math.max(max.y, p.y);
+    }
+    const region: SliceRegion = {
+      id: `support-${++supportRegionCount}`,
+      height,
+      contour,
+      holes,
+      bounds: { min, max },
+      BVH: buildSliceRegionBVH(getBoundarySegments(contour, holes)),
+      extruder,
+      shell: false,
+      support: { path: island.path, thickness: island.thickness },
+    };
+    const node: RegionNode = { region, children: [], parent: null, layer, visited: false, shell: false };
+    const parent = previous.find(below => checkPolygonOverlap(below.region, region));
+    if (parent) {
+      node.parent = parent;
+      parent.children.push(node);
+    }
+    current.push(node);
+    nodes.push(node);
+  }
+  return nodes.filter(node => node.parent === null);
 }

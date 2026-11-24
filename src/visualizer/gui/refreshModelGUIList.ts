@@ -7,7 +7,8 @@ import { addSensingIntersectionGeo } from '../toolpath/addSensingIntersectionGeo
 import { MAX_COPIES, duplicateModel, importAugmentSTL, importBumpMesh, importSvgGradient } from '../loaders/modelLoader';
 import { AnyModel, disposeModel, syncAuxTransforms } from './modelActions';
 import { addButton, addFolderWithTip, addParam, createDeleteButton, folderTitleElement, hideTooltips, setTip } from './guiHelpers';
-import { INITIAL_OFFSET_SPEC, INITIAL_SPECS, KIND_SPEC, MODEL_SPECS, PRUSA_ONLY_REGULAR_KEYS, REGULAR_SPECS, InitialKey, ModelKey, RegularKey } from './paramSpecs';
+import { INITIAL_OFFSET_SPEC, INITIAL_SPECS, KIND_SPEC, MODEL_SPECS, PRUSA_ONLY_REGULAR_KEYS, REGULAR_SPECS, SUPPORT_SPECS, InitialKey, ModelKey, RegularKey, SupportKey } from './paramSpecs';
+import { DEFAULT_FOAM_SUPPORT_CONFIG } from '../toolpath/foamSupports';
 import { notify } from './notify';
 import { getPrusaSlicerBridge, isPrusaSlicerAvailable } from '../toolpath/prusaSlicer';
 import { dropMeshToBed, placementChanged } from './placement';
@@ -41,6 +42,9 @@ const viewOnlyControllers = new WeakSet<object>();
 
 /** Per model: re-applies which of its regular-print controls are enabled. */
 const regularControlUpdaters = new WeakMap<EverydayModel, () => void>();
+
+/** Per model: re-applies which of its Foam Print support controls are enabled. */
+const supportControlUpdaters = new WeakMap<EverydayModel, () => void>();
 
 /** Sensing parameter → the foam parameter it overrides. */
 const SENSE_TO_FOAM: [ModelKey, ModelKey][] = [
@@ -488,7 +492,50 @@ export function addRegularPrintFolder(
 }
 
 /**
- * Keeps the regular-print folders in step with whether PrusaSlicer is available: checks once
+ * Adds the supports of a Foam Print to an everyday model's GUI item. PrusaSlicer works them out,
+ * so they are greyed out while it is not available.
+ *
+ * @param modelGUIitem - The GUI folder for the model.
+ * @param modelObj - The everyday model object.
+ */
+export function addFoamSupportFolder(
+    modelGUIitem: GUI,
+    modelObj: EverydayModel,
+): void {
+    const config = modelObj.supportConfig ??= { ...DEFAULT_FOAM_SUPPORT_CONFIG };
+    const supportFolder = addFolderWithTip(
+        modelGUIitem,
+        'Supports',
+        'Supports under the overhangs of the Foam Print, worked out by PrusaSlicer and printed by their own extruder.'
+    );
+    supportFolder.domElement.classList.add('support-folder');
+
+    // Says why the rows are greyed out; shown only while PrusaSlicer is not available.
+    const note = document.createElement('div');
+    note.className = 'regular-prusa-note';
+    note.textContent = 'Supports are only printed when the desktop app slices with PrusaSlicer.';
+    supportFolder.$children.prepend(note);
+
+    const keys: SupportKey[] = ['supports', 'supportStyle', 'supportThreshold', 'supportGap', 'supportExtruder', 'supportSpeed'];
+    const controllers = new Map<SupportKey, Controller>();
+    keys.forEach(key => controllers.set(key, addParam(supportFolder, config, key, SUPPORT_SPECS[key])));
+
+    const updateEnabled = (): void => {
+        const prusa = prusaSlicerAvailable;
+        const on = prusa && config.supports !== 'none';
+        controllers.get('supports')?.enable(prusa);
+        keys.filter(key => key !== 'supports').forEach(key => controllers.get(key)?.enable(on));
+        note.style.display = prusa ? 'none' : '';
+    };
+    controllers.get('supports')?.onChange(updateEnabled);
+    supportControlUpdaters.set(modelObj, updateEnabled);
+    updateEnabled();
+
+    supportFolder.close();
+}
+
+/**
+ * Keeps the regular-print and support folders in step with whether PrusaSlicer is available: checks once
  * now, and again whenever the window gets the focus back (PrusaSlicer can be located from the
  * desktop app's Slicer menu, whose file dialog takes the focus). Call once.
  *
@@ -501,7 +548,10 @@ export function watchPrusaSlicerAvailability(visualizer: Visualizer): void {
         setProfileControlsAvailable(visualizer, available);
         if (available === prusaSlicerAvailable) return;
         prusaSlicerAvailable = available;
-        visualizer.everydayModelList.forEach(model => regularControlUpdaters.get(model)?.());
+        visualizer.everydayModelList.forEach(model => {
+            regularControlUpdaters.get(model)?.();
+            supportControlUpdaters.get(model)?.();
+        });
     };
     void check();
     window.addEventListener('focus', () => { void check(); });
@@ -606,6 +656,7 @@ function buildModelFolder(
         const everydayModel = modelObj as EverydayModel;
         addRegularPrintFolder(modelGUIitem, everydayModel, visualizer);
         addParamsFolder_EverydayModel(modelGUIitem, everydayModel, visualizer);
+        addFoamSupportFolder(modelGUIitem, everydayModel);
         addAugmentFolder(modelGUIitem, everydayModel);
         addBumpsFolder(modelGUIitem, everydayModel);
         addGradientFolder(modelGUIitem, everydayModel);
@@ -680,5 +731,6 @@ export function refreshModelControls(visualizer: Visualizer): void {
         differenceMarkUpdaters.get(model)?.();
         // Which regular-print rows are greyed out depends on the values too (supports on, profile speeds).
         regularControlUpdaters.get(model as EverydayModel)?.();
+        supportControlUpdaters.get(model as EverydayModel)?.();
     });
 }

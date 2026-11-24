@@ -27,6 +27,7 @@ Nothing here was tested on a physical printer. Visual findings come from DOM mea
 | Review of 2026-11-16 (E, L, K, P, Q), added in the third pass | 5 | 14 | 20 | 14 | 53 |
 | Foam print order, nozzle shape and coils (C), added 2026-11-17 | 0 | 1 | 3 | 1 | 5 |
 | Moves across the bed in Slice Prints and placement (V), added 2026-11-17 | 2 | 1 | 0 | 0 | 3 |
+| Foam Print supports (F), added 2026-11-22 | 0 | 1 | 4 | 1 | 6 |
 
 ---
 
@@ -561,3 +562,23 @@ Not review findings: a change to the order a Foam Print is printed in and to whe
 - With an H* gradient, one inset is used for a whole piece of a layer, sized by the largest H* along its edge.
 - Where a wall leans over the foam and stands on the wall below it, the foam path also keeps a coil's radius from the wall as it is higher up in the layer (C3). In 1.7 mm layers at H* 6 it stops about 0.9 mm further from a wall leaning 30° and 1.9 mm from one leaning 50°; the foam path of a 10 mm bar is 19 % and 38 % shorter, that of a cone narrowing from 32 to 8 mm across 18 %, and that of a 40 mm sphere 5 %. A part that only a leaning wall leaves no room in is filled inside the bottom inset as before.
 - A wall that rests on the foam keeps the foam under it, but the lowest lines of a wall leaning more than about 60° that still stand on the wall below are now kept clear of too: the foam path of a 10 mm bar leaning 68° is 20 % shorter. C1's figures were taken before this change and were not measured again.
+
+## Foam Print supports (2026-11-22)
+
+Not review findings: Foam Prints can now have supports, worked out by PrusaSlicer and printed by their own extruder (described in the README under "How a Foam Print Is Printed" and "Foam Print Supports"). Checked with `npm run typecheck`, `npm test`, a production build, and an arch (two 10 × 20 × 15 mm posts 30 mm apart under a 50 × 20 × 6 mm slab) sliced end to end with PrusaSlicer 2.9.6 from the command line with the app's settings: 51 layers of support up to the underside of the slab (z 15), every move of the slab over the gap printed after the support under it, and a G-code file with the tool changes. The app itself was not run, and the head collision check was not run on that arch. **Nothing has been run on a printer.**
+
+### Open (F)
+
+- [ ] **F1 · P1 · unconfirmed — the first foam layer over a support can start above the top of the support.** Foam layers are sliced every `Layer Thickness ΔZ` from the bottom of the object, and a layer of foam is printed from its slice plane up. The support reaches the underside of the overhang as PrusaSlicer sees it, so the first foam over it can start up to one layer thickness higher: 0.3 mm on the arch (slab underside at 15 mm, foam slice at 15.3 mm), up to 1.7 mm at the usual layer thickness. The walls, sliced every 0.1 mm, start on the support. Whether the foam lands well over that gap needs a print.
+- [ ] **F2 · P2 · verified (simulated) — supports close to the sides of the object mean many tool changes.** A support column and the walls beside it can only be built up together where the nozzle cannot pass one next to the other. On the arch: 102 tool changes with PrusaSlicer's usual side gap (about 0.3 mm), 44 at 1 mm, 10 at 2 mm, 6 at 5 mm. `Support Gap` sets this gap and is 2 mm by default; the overhang is then unsupported for 2 mm next to each wall.
+- [ ] **F3 · P2 · read — no retraction between support islands, or between the supports and the rest of the print.** PrusaSlicer's retraction and wipe are kept only between moves it printed straight after each other in one island; elsewhere the head travels with the nozzle primed. Expect strings on the supports.
+- [ ] **F4 · P2 · unconfirmed — the purge tower mixes the foam material and the support material.** With supports on another extruder and `Purge Tower` on, the tower is built alongside the whole Foam Print, from layers of both tools. TPU and PLA may not stick to each other in the tower.
+- [ ] **F5 · P2 · read — supports need the desktop app with PrusaSlicer.** In the web version, or without PrusaSlicer, a Foam Print with supports on is printed without them, with a warning. There is no built-in fallback.
+- [ ] **F6 · P3 — Regular Prints still print their supports with the part's own extruder.** A separate support extruder is only offered for Foam Prints.
+
+### Behaviour changes to check before printing
+
+- A Foam Print with `Supports` on gets PrusaSlicer's support moves, printed by the `Support Extruder` at `Support Speed`, in turn with its foam and walls. They touch the underside of the object with no gap, and keep `Support Gap` (2 mm by default) from its sides.
+- A Foam Print whose supports are printed by another extruder than the foam's gets the purge tower (when `Purge Tower` is on) and a tool change at every change between the two. Foam Prints without supports are printed as before: no purge tower, no tool changes.
+- A move whose filament PrusaSlicer worked out is no longer cut into shorter moves by the foam slicer. Before this change no such move went through the foam slicer, so other prints are unchanged.
+

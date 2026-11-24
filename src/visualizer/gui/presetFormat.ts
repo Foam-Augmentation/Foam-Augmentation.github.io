@@ -13,9 +13,11 @@
  *     initial.hStar 9                <- model initial-layer parameter (initialConfig)
  *     initialOffset 0
  *     regular.layerHeight 0.2        <- model regular-print setting (regularConfig)
+ *     support.supports buildplate    <- model Foam Print support setting (supportConfig)
  *
  * Older files still import: version 2 has no `regular.*` lines, and version 1 (written before
  * the version line existed) also has no `presetVersion`, `initial.*` and `initialOffset` lines.
+ * Files without `support.*` lines (written before Foam Print supports) still import too.
  *
  * Import is parse → validate → commit: `parsePreset` never touches application state, and a
  * preset with any invalid line is rejected as a whole, so a bad file cannot leave the
@@ -36,6 +38,8 @@ import {
   REGULAR_SPECS,
   RegularKey,
   SettingKey,
+  SUPPORT_SPECS,
+  SupportKey,
 } from './paramSpecs';
 
 /** Version written by `serializePreset`. Bump when the format changes incompatibly. */
@@ -62,6 +66,8 @@ export interface ModelTarget {
   initialOffset: number;
   /** The model's regular-print settings (`RegularPrintSettings`), if it has them. */
   regularConfig?: object;
+  /** The model's Foam Print support settings (`FoamSupportConfig`), if it has them. */
+  supportConfig?: object;
 }
 
 /** The result of parsing a preset file. Nothing is applied until `errors` is empty. */
@@ -82,6 +88,8 @@ export interface ParsedPreset {
   initialOffset?: number;
   /** Validated regular-print settings (regularConfig). */
   regular: Partial<Record<RegularKey, PresetValue>>;
+  /** Validated Foam Print support settings (supportConfig). */
+  support: Partial<Record<SupportKey, PresetValue>>;
   /** Lines that were ignored (unknown keys). The preset can still be applied. */
   warnings: string[];
   /** Lines that are invalid. The preset must not be applied if there are any. */
@@ -99,7 +107,8 @@ export function hasModelSection(preset: ParsedPreset): boolean {
     Object.keys(preset.model).length > 0 ||
     Object.keys(preset.initial).length > 0 ||
     preset.initialOffset !== undefined ||
-    Object.keys(preset.regular).length > 0
+    Object.keys(preset.regular).length > 0 ||
+    Object.keys(preset.support).length > 0
   );
 }
 
@@ -174,6 +183,7 @@ export function parsePreset(text: string): ParsedPreset {
     model: {},
     initial: {},
     regular: {},
+    support: {},
     warnings: [],
     errors: [],
   };
@@ -268,6 +278,17 @@ export function parsePreset(text: string): ParsedPreset {
       return;
     }
 
+    if (key.startsWith('support.')) {
+      const field = key.slice('support.'.length);
+      const spec = specFor(SUPPORT_SPECS, field);
+      if (!spec) {
+        preset.warnings.push(`${where}: unknown support setting "${field}" ignored`);
+      } else {
+        take(spec, value => { preset.support[field as SupportKey] = value; });
+      }
+      return;
+    }
+
     if (key === 'initialOffset') {
       take(INITIAL_OFFSET_SPEC, value => { preset.initialOffset = value as number; });
       return;
@@ -355,6 +376,9 @@ export function applyPresetToModel(preset: ParsedPreset, model: ModelTarget): vo
   if (model.regularConfig) {
     Object.assign(model.regularConfig, preset.regular);
   }
+  if (model.supportConfig) {
+    Object.assign(model.supportConfig, preset.support);
+  }
 }
 
 /**
@@ -402,6 +426,14 @@ export function serializePreset(settings: SettingsTarget, model?: ModelTarget | 
       lines.push('', '# Regular-print settings');
       for (const key of Object.keys(REGULAR_SPECS)) {
         if (regularConfig[key] !== undefined) lines.push(`regular.${key} ${regularConfig[key]}`);
+      }
+    }
+
+    if (model.supportConfig) {
+      const supportConfig = model.supportConfig as { [key: string]: unknown };
+      lines.push('', '# Foam Print supports');
+      for (const key of Object.keys(SUPPORT_SPECS)) {
+        if (supportConfig[key] !== undefined) lines.push(`support.${key} ${supportConfig[key]}`);
       }
     }
   }

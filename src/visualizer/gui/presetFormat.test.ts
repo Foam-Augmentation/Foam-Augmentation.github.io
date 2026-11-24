@@ -11,7 +11,8 @@ import {
   parsePreset,
   serializePreset,
 } from './presetFormat';
-import { EXTRUDER_SPECS, INITIAL_SPECS, MODEL_SPECS, REGULAR_SPECS, SETTING_SPECS } from './paramSpecs';
+import { EXTRUDER_SPECS, INITIAL_SPECS, MODEL_SPECS, REGULAR_SPECS, SETTING_SPECS, SUPPORT_SPECS } from './paramSpecs';
+import { DEFAULT_FOAM_SUPPORT_CONFIG } from '../toolpath/foamSupports';
 import { DEFAULT_REGULAR_CONFIG } from '../toolpath/regularSlicer';
 
 /** A default extruder, mirroring createDefaultExtruder() in Printer.ts. */
@@ -332,6 +333,33 @@ describe('regular-print settings', () => {
     const target = { ...makeModel(), regularConfig: { ...DEFAULT_REGULAR_CONFIG } as Record<string, unknown> };
     applyPresetToModel(preset, target);
     expect(target.regularConfig).toEqual(DEFAULT_REGULAR_CONFIG);
+  });
+});
+
+describe('Foam Print support settings', () => {
+  it('writes every support setting of the model, and reads them back', () => {
+    const source = {
+      ...makeModel(),
+      supportConfig: { ...DEFAULT_FOAM_SUPPORT_CONFIG, supports: 'buildplate', supportStyle: 'grid', supportExtruder: 2, supportSpeed: 1200 } as Record<string, unknown>,
+    };
+    const text = serializePreset(makeSettings(), source);
+    for (const key of Object.keys(SUPPORT_SPECS)) expect(text).toContain(`\nsupport.${key} `);
+
+    const preset = parsePreset(text);
+    expect(preset.errors).toEqual([]);
+    expect(hasModelSection(preset)).toBe(true);
+
+    const restored = { ...makeModel(), supportConfig: { ...DEFAULT_FOAM_SUPPORT_CONFIG } as Record<string, unknown> };
+    applyPresetToModel(preset, restored);
+    expect(restored.supportConfig).toEqual(source.supportConfig);
+  });
+
+  it('checks each value like a control would, and reads files without support settings', () => {
+    expect(parsePreset(['support.supports trees', 'support.supportExtruder 1.5', 'support.supportSpeed 0'].join('\n')).errors).toHaveLength(3);
+    expect(parsePreset('support.colour red').warnings).toHaveLength(1);
+    const preset = parsePreset(['presetVersion 3', 'hStar 7'].join('\n'));
+    expect(preset.errors).toEqual([]);
+    expect(preset.support).toEqual({});
   });
 });
 
