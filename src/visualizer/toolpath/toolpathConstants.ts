@@ -35,6 +35,23 @@ export const IRONING_LINE_SPACING = 0.4;
 export const PURGE_TOWER_WALL_LINES = 3;
 /** Rough length (mm) of each straight chord of the purge tower's spiral. */
 export const PURGE_TOWER_POINT_SPACING = 0.5;
+/**
+ * How much filament (mm) a tool pushes out on the purge tower right after it is picked, to clear
+ * what oozed and cooled in the nozzle while it was parked. Rounded up to whole tower layers.
+ */
+export const PURGE_TOWER_PURGE_LENGTH = 15;
+/** How far (mm) the nozzle wipes back over the purge it just laid, after retracting, so a string breaks on the tower. */
+export const PURGE_TOWER_WIPE_LENGTH = 10;
+/** Speed (mm/min) of the wipe over the purge tower. */
+export const PURGE_TOWER_WIPE_SPEED = 3000;
+/** Speed (mm/min) of the retraction after a purge and of pushing the filament back out: slow enough for TPU. */
+export const PURGE_RETRACT_SPEED = 1200;
+/**
+ * Speed (mm/min) of the moves of a tool change: to and from the dock, the tower and the print.
+ * Fast, so a hot tool has little time to ooze. The firmware holds a vertical move to the Z axis's
+ * own limit.
+ */
+export const TOOLCHANGE_CROSSING_SPEED = 9000;
 
 /** Flat layers added on top of a curve-augmented stack. */
 export const CURVE_AUGMENT_EXTRA_FLAT_LAYERS = 3;

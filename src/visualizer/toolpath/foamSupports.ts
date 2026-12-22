@@ -36,12 +36,12 @@ export interface FoamSupportConfig {
     supportGap: number;
 }
 
-/** No supports; switched on, they are snug, stand on the bed and are printed by the second extruder. */
+/** No supports; switched on, they are snug, stand on the bed and are printed by the fourth extruder (PLA). */
 export const DEFAULT_FOAM_SUPPORT_CONFIG: Readonly<FoamSupportConfig> = {
     supports: 'none',
     supportStyle: 'snug',
     supportThreshold: 45,
-    supportExtruder: 1,
+    supportExtruder: 3,
     supportSpeed: 1800,
     supportGap: 2,
 };

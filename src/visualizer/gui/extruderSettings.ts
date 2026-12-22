@@ -18,6 +18,7 @@ const EXTRUDER_CONTROL_KEYS: ExtruderKey[] = [
   'idle_temp_extruder',
   'printHead_speed_when_free_move',
   'filamentDensity',
+  'purgeRetract',
 ];
 
 /**

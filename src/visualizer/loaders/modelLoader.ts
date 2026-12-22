@@ -357,7 +357,7 @@ export function addModelFromGeometry(
                     senseDeltaZ: 1.16,
                     senseHStar: 9,
                     senseHStarEnd: 9,
-                    senseVStar: 0.16,
+                    senseVStar: 0.15,
                     SenseVStarEnd: 0.15,
                     senseDeltaL: 1.7,
                     senseEdot: 35

@@ -108,7 +108,7 @@ export const DEFAULT_REGULAR_CONFIG: RegularPrintConfig = {
     perimeters: 2,
     infillDensity: 20,
     topBottomLayers: 4,
-    extruder: 0,
+    extruder: 3,
     printSpeed: 1800,
     firstLayerHeight: 0.2,
     firstLayerSpeed: 1500,

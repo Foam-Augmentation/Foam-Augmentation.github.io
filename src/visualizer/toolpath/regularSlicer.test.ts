@@ -239,7 +239,7 @@ describe('generateRegularToolpath on a 20 mm cube', () => {
         for (const move of moves) {
             expect(move.point.layerHeight).toBe(0.2);
             expect(move.point.speed).toBe(1800);
-            expect(move.point.extruder).toBe(0);
+            expect(move.point.extruder).toBe(DEFAULT_REGULAR_CONFIG.extruder);
             expect(move.point.travel).toBeFalsy();
         }
         expect(path.every(point => point.travel || point.regularSegment)).toBe(true);

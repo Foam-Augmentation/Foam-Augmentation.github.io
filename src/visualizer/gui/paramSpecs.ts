@@ -124,7 +124,7 @@ export const SETTING_SPECS = {
   printHeadMaxX: num('Print Head Max X (mm)', 0, 100, 0.01, 'Right edge of the print head, measured from the nozzle at (0, 0). Used for collision detection.'),
   printHeadMaxY: num('Print Head Max Y (mm)', 0, 100, 0.01, 'Back edge of the print head, measured from the nozzle at (0, 0). Used for collision detection.'),
   multipleToolheads: bool('Multiple Toolheads', 'Checked: the printer is a tool changer and each extruder is its own tool. Unchecked: one tool head, so a change of extruder becomes a filament change.'),
-  purgeTower: bool('Purge Tower', 'Print a purge tower when the tool changes.'),
+  purgeTower: bool('Purge Tower', 'Print a purge tower when the tool changes: right after each tool change, the new tool pushes out 15 mm of filament on the tower before it prints.'),
 
   // ----- slicer -----
   useFermatSpirals: bool('Fermat Spiral Infill', 'Fill each layer with Fermat spirals. Unchecked: straight back-and-forth (rectilinear) lines.'),
@@ -156,6 +156,7 @@ export const EXTRUDER_SPECS = {
   print_temp_extruder: num('Print Temperature (°C)', 0, 300, 1, 'Nozzle temperature while this extruder is printing.', false, [150, 300]),
   idle_temp_extruder: num('Idle Temperature (°C)', 0, 300, 1, 'Standby temperature while this extruder is parked.'),
   filamentDensity: num('Filament Density (g/cm³)', 0.5, 3, 0.01, 'Density of the filament in this extruder, for the filament weight in the slice summary. TPU is about 1.21, PLA 1.24, PETG 1.27.', false, [0.8, 2]),
+  purgeRetract: num('Purge Retract (mm)', 0, 10, 0.05, 'Filament pulled back after this tool purges on the purge tower, before it travels to the print, and pushed back out once it is there. Keeps the tool from oozing and stringing on the way. Keep it short for TPU (about 1 mm), which can buckle in the extruder.', false, [0, 3]),
   printHead_speed_when_free_move: num('Travel Speed (mm/min)', 1, 10000, 1, 'Print head speed for moves that do not extrude.', false, [100, 6000]),
   color: num('Color', 0, 0xffffff, 1, 'Display colour of this extruder\'s toolpath (RGB as a number).', true),
 } as const;
@@ -244,7 +245,7 @@ export const REGULAR_SPECS = {
   perimeters: num('Wall Loops', 0, 10, 1, 'How many loops are printed around the outline of every layer.', true, [0, 6]),
   infillDensity: num('Infill Density (%)', 0, 100, 1, 'How much of the inside is filled. 0 leaves it hollow, 100 makes it solid.', true),
   topBottomLayers: num('Top / Bottom Layers', 0, 20, 1, 'How many solid layers close every top and bottom surface.', true, [0, 10]),
-  extruder: num('Extruder', 0, 9, 1, 'Which extruder prints this part (0 is the first one). Its temperature and nozzle come from Printer Settings › Extruders.', true, [0, 4]),
+  extruder: num('Extruder', 0, 9, 1, 'Which extruder prints this part (0 is the first one). Its temperature and nozzle come from Printer Settings › Extruders. It starts as extruder 3, the PLA one.', true, [0, 4]),
   printSpeed: num('Print Speed (mm/min)', 60, 12000, 10, 'Speed of the print head while extruding.', false, [300, 6000]),
 
   // ----- used only when the desktop app slices with PrusaSlicer (see PRUSA_ONLY_REGULAR_KEYS) -----
@@ -326,7 +327,7 @@ export const SUPPORT_SPECS = {
     optionLabels: { grid: 'Grid', snug: 'Snug', organic: 'Organic (Tree)' },
   } as EnumSpec,
   supportThreshold: num('Overhang Threshold (°)', 0, 90, 1, 'Surfaces flatter than this angle, measured from the bed, get support; steeper ones are printed without. 0 lets PrusaSlicer decide from how far each layer overhangs the one below.', true),
-  supportExtruder: num('Support Extruder', 0, 9, 1, 'Which extruder prints the supports (0 is the first one, which prints the foam). Load it with a material the foam does not stick to, such as PLA. Its temperature and nozzle come from Printer Settings › Extruders.', true, [0, 4]),
+  supportExtruder: num('Support Extruder', 0, 9, 1, 'Which extruder prints the supports (0 is the first one, which prints the foam). Load it with a material the foam does not stick to, such as PLA. Its temperature and nozzle come from Printer Settings › Extruders. It starts as extruder 3, the PLA one.', true, [0, 4]),
   supportSpeed: num('Support Speed (mm/min)', 60, 12000, 10, 'Speed of the print head while it prints the supports.', false, [300, 6000]),
   supportGap: num('Support Gap (mm)', 0, 20, 0.1, 'How far the supports keep from the sides of the object. Closer than about 2 mm, the supports and the walls beside them have to be built up together a layer at a time, with a tool change each time.', false, [0, 5]),
 } as const;

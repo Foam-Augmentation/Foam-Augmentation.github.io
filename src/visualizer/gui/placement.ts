@@ -30,7 +30,8 @@ const ARRANGE_STEP = 2.5;
 
 /**
  * The bed and printer as the arranger needs them: size, margin, spacing, the print head's reach,
- * and the areas the purge line and purge tower take.
+ * and the area the purge line takes. The purge tower takes no fixed area: slicing puts it next to
+ * the objects, wherever they are (see placePurgeTower).
  *
  * @param printer - The printer.
  * @returns The arranging space.
@@ -41,10 +42,6 @@ export function arrangeSpace(printer: Printer): ArrangeSpace {
         // The purge line runs along the front edge, PURGE_LINE_COUNT passes deep.
         const depth = printer.bedMargin + PURGE_LINE_SEPARATION * (PURGE_LINE_COUNT - 1);
         reserved.push([{ x: 0, y: 0 }, { x: printer.machine_depth, y: 0 }, { x: printer.machine_depth, y: depth }, { x: 0, y: depth }]);
-    }
-    if (printer.purgeTower) {
-        const center = printer.purgeTowerCenter();
-        reserved.push(circlePolygon({ x: center.x, y: center.y }, printer.purgeTowerRadius));
     }
     const head = printer.printHeadDims;
     // With Print Boundary on, the nozzle also goes round each foam print and augmentation
@@ -123,6 +120,55 @@ function itemOf(mesh: THREE.Mesh, kind: ObjectKind, id: number): ArrangeItem {
     };
 }
 
+/** The id the purge tower goes by among the objects when it is placed. No object has it. */
+const PURGE_TOWER_ID = -2;
+
+/**
+ * Where the purge tower goes: the free spot nearest the middle of the objects on the plate. The
+ * tower is placed like a Foam Print that is as tall as the printer: clear of the purge line, the
+ * spacing away from every object, outside the print head's reach around every object while it is
+ * printed (the tower stands as tall as what is printed so far), and with every object taller
+ * than the nozzle outside the head's reach around the tower while the tower is printed (a regular
+ * part is finished before the tower starts, and an Augmentation is a real object on the bed).
+ *
+ * @param printer - The printer.
+ * @param models - The objects on the plate.
+ * @returns The center of the tower, or null if there are no objects or there is no room.
+ */
+export function purgeTowerSpot(printer: Printer, models: EverydayModel[]): Point2 | null {
+    const items = models.map(arrangeItem);
+    if (!items.length) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const item of items) {
+        for (const p of item.outline) {
+            minX = Math.min(minX, p.x + item.position.x); maxX = Math.max(maxX, p.x + item.position.x);
+            minY = Math.min(minY, p.y + item.position.y); maxY = Math.max(maxY, p.y + item.position.y);
+        }
+    }
+    const tower: ArrangeItem = {
+        id: PURGE_TOWER_ID,
+        outline: circlePolygon({ x: 0, y: 0 }, printer.purgeTowerRadius),
+        position: { x: 0, y: 0 },
+        top: printer.machine_height,
+        foam: true,
+        movable: true,
+    };
+    return findFreeSpot(tower, items, arrangeSpace(printer), { x: (minX + maxX) / 2, y: (minY + maxY) / 2 });
+}
+
+/**
+ * Puts the purge tower next to the objects on the plate (see purgeTowerSpot), for the toolpaths
+ * worked out next. Where there is no room for it, it goes back to the far corner of the bed.
+ *
+ * @param visualizer - The Visualizer instance.
+ * @returns False if there was no room next to the objects (the tower is then in the corner).
+ */
+export function placePurgeTower(visualizer: Visualizer): boolean {
+    const spot = purgeTowerSpot(visualizer.printer, visualizer.everydayModelList);
+    visualizer.printer.purgeTowerPosition = spot ? new THREE.Vector2(spot.x, spot.y) : undefined;
+    return spot !== null || !visualizer.everydayModelList.length;
+}
+
 /**
  * Moves a mesh up or down so its lowest point rests on the bed, whatever its rotation and scale.
  *
@@ -186,7 +232,7 @@ export function placeNewMesh(visualizer: Visualizer, mesh: THREE.Mesh, kind: Obj
 
 /**
  * Arranges the plate: every Foam Print and Regular Print moves to where it is clear of the others,
- * of the Augmentation objects (which stay put) and of the purge line and tower, packed around the
+ * of the Augmentation objects (which stay put) and of the purge line, packed around the
  * middle of the bed. A foam print is kept clear of the print head's reach around it.
  *
  * @param visualizer - The Visualizer instance.

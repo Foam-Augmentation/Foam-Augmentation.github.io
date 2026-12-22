@@ -108,7 +108,7 @@ describe('support settings', () => {
 
     it('slices with supports on, touching the object, at half the support nozzle', () => {
         const printer = new Printer();
-        printer.extruders[1].nozzleDiameter = 0.6;
+        printer.extruders[3].nozzleDiameter = 0.6;
         expect(buildSupportPrusaConfig(printer, on)).toMatchObject({
             support_material: '1',
             support_material_buildplate_only: '1',
@@ -119,6 +119,11 @@ describe('support settings', () => {
             nozzle_diameter: '0.6',
             layer_height: '0.3',
         });
+    });
+
+    it('prints the supports with the fourth extruder, the PLA one, by default', () => {
+        expect(DEFAULT_FOAM_SUPPORT_CONFIG.supportExtruder).toBe(3);
+        expect(new Printer().extruders[3].filamentDensity).toBe(1.24);
     });
 
     it('refuses an extruder the printer does not have', () => {

@@ -3,6 +3,7 @@ import type Printer from '../../printer/Printer';
 import type { PathPoint } from './pathTypes';
 import { BOUNDS_TOLERANCE, TRAVEL_CLEARANCE } from './toolpathConstants';
 import { addProgressLines, type PrintEstimate } from './printEstimate';
+import { addToolChangePurges } from './purgeTower';
 
 /** At most this many individual problems are spelled out in a validation error. */
 const MAX_REPORTED_PROBLEMS = 5;
@@ -60,13 +61,16 @@ export function getPurgeTowerHeight(toolpath: PathPoint[]): number {
  *   start of the next.
  * - The purge tower has to keep growing: a model whose tower would start below the height the
  *   tower already has is rejected, because the head would be driven into the existing tower.
+ * - Given the printer, the incoming tool is purged on the purge tower at every tool change, when
+ *   the tower is placed next to the objects (see addToolChangePurges).
  *
  * The toolpaths themselves are not modified.
  *
  * @param {PathPoint[][]} toolpaths One toolpath per model, in print order.
+ * @param {Printer} [printer] The printer, to add the tool change purges. Leave out for none.
  * @returns {PathPoint[]} The combined toolpath.
  */
-export function combineToolpaths(toolpaths: PathPoint[][]): PathPoint[] {
+export function combineToolpaths(toolpaths: PathPoint[][], printer?: Printer): PathPoint[] {
     const combined: PathPoint[] = [];
     let highestZ = -Infinity;
     let towerHeight = 0;
@@ -112,7 +116,7 @@ export function combineToolpaths(toolpaths: PathPoint[][]): PathPoint[] {
         bodies++;
     }
 
-    return combined;
+    return printer ? addToolChangePurges(printer, combined) : combined;
 }
 
 /**
@@ -150,6 +154,7 @@ export function validatePrinter(printer: Printer): string[] {
         positive(extruder.printHead_speed_when_free_move, `Extruder ${n} travel speed`);
         finiteNonNegative(extruder.print_temp_extruder, `Extruder ${n} print temperature`);
         finiteNonNegative(extruder.idle_temp_extruder, `Extruder ${n} idle temperature`);
+        finiteNonNegative(extruder.purgeRetract ?? 0, `Extruder ${n} purge retract`);
     });
 
     return problems;
@@ -274,7 +279,7 @@ export function buildPrintGcode(printer: Printer, toolpaths: PathPoint[][]): str
  * @throws {Error} If there is nothing to print, or the toolpath fails validation.
  */
 export function buildPrintGcodeWithEstimate(printer: Printer, toolpaths: PathPoint[][]): { gcode: string, estimate: PrintEstimate } {
-    const toolpath = combineToolpaths(toolpaths);
+    const toolpath = combineToolpaths(toolpaths, printer);
     if (!toolpath.length) {
         throw new Error('There is no toolpath to generate G-code from.');
     }

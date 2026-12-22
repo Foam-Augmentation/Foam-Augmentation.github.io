@@ -51,10 +51,16 @@ export interface PathPoint {
      */
     layerHeight?: number;
     /**
-     * The head speed (mm/min) of a regular segment. When left out the emitter uses the active
-     * extruder's travel speed, as it always has. Ignored by travel, ironing and foam moves.
+     * The head speed (mm/min) of a regular segment or a travel. When left out the emitter uses
+     * the active extruder's travel speed, as it always has. Ignored by ironing and foam moves.
      */
     speed?: number;
+    /**
+     * Filament (mm) the extruder moves in place once the head is here, without moving the head:
+     * negative pulls it back (a retraction), positive pushes it back out. Used around the purge
+     * tower (see addToolChangePurges).
+     */
+    filamentMove?: number;
     /**
      * The exact filament (mm, relative E) the move here feeds, from an outside slicer such as
      * PrusaSlicer. When set it replaces the amount the emitter would work out for a regular

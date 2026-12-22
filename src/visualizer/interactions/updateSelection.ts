@@ -8,6 +8,7 @@ import { INTERSECTED, NOT_INTERSECTED, CONTAINED } from 'three-mesh-bvh';
 import { getConvexHull, pointRayCrossesSegments, lineCrossesLine } from '../utils/geometryUtils';
 import { EverydayModel } from '../types/modelTypes';
 import { notify } from '../gui/notify';
+import { placePurgeTower } from '../gui/placement';
 
 /** A line segment in screen space (normalised device coordinates). */
 type ScreenSegment = { start: THREE.Vector2; end: THREE.Vector2 };
@@ -316,6 +317,7 @@ export function regenerateSelectionToolpath(visualizer: Visualizer, modelObj: Ev
     resampleSelection(visualizer, modelObj);
 
     visualizer.printer.updateParameters(modelObj.toolpathConfig);
+    placePurgeTower(visualizer);
 
     return generateAugmentFoamToolpath(visualizer, modelObj) ?? null;
 }

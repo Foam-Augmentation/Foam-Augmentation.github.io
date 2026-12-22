@@ -39,6 +39,7 @@ import { buildToolpathPreview } from './toolpathPreview';
 import { applyLayerHeight, LayerHeights, LayerStack, ModelContext } from './layerHeights';
 import { getRequiredZOffset } from './collision';
 import { coilDiameter, coilReach, coilWallInset } from './coilModel';
+import { makePurgeTowerSpec, purgeTowerLayer, type PurgeTowerSpec } from './purgeTower';
 import {
     BOUNDARY_FIRST_LAYER_Z,
     BOUNDARY_LAYER_HEIGHT,
@@ -51,8 +52,6 @@ import {
     PURGE_LINE_COUNT,
     PURGE_LINE_SEPARATION,
     PURGE_LINE_Z,
-    PURGE_TOWER_POINT_SPACING,
-    PURGE_TOWER_WALL_LINES,
     TOOLPATH_FILL_DISTANCE,
     TRAVEL_CLEARANCE,
     TRAVEL_PREVIEW_COLOR,
@@ -550,91 +549,6 @@ function generateRectilinearInfillWithHoles(
 }
 
 /**
- * Where the purge tower stands and how it is built. Derived from the printer, so the tower
- * follows the bed size and the nozzle instead of assuming one particular machine.
- */
-interface PurgeTowerSpec {
-    /** Center of the tower on the bed. */
-    center: THREE.Vector2;
-    /** Outer radius of the tower (mm). */
-    radius: number;
-    /** Height of one tower layer (mm). */
-    layerHeight: number;
-    /** How far apart the turns of the spiral are (mm) for each extruder: about one extrusion width. */
-    lineSpacings: number[];
-}
-
-/**
- * Reads the purge tower's position and dimensions off the printer.
- *
- * @param {Printer} printer The printer the tower is printed on.
- * @returns {PurgeTowerSpec} The tower's position and dimensions.
- */
-function makePurgeTowerSpec(printer: Printer): PurgeTowerSpec {
-    return {
-        center: printer.purgeTowerCenter(),
-        radius: printer.purgeTowerRadius,
-        layerHeight: printer.regularLayerHeight(0),
-        lineSpacings: printer.extruders.map(extruder => extruder.nozzleDiameter),
-    };
-}
-
-/**
- * Generates one layer of the purge tower, as a single Archimedean spiral winding from the rim inwards
- * over a fixed number of turns. The tower is hollow: the spiral stops at an inner radius, leaving the
- * middle empty, so the layer is a thick ring (PURGE_TOWER_WALL_LINES beads wide) rather than a filled disc.
- * Being one unbroken curve with no corners, the head holds its speed across the whole layer.
- *
- * @param {number} extruder The extruder printing this layer. Set on every point.
- * @param {number} z The height to print the layer at.
- * @param {PurgeTowerSpec} tower Where the tower stands and how it is built.
- * @returns {PathPoint[]} The layer's toolpath. Its first point is a travel out to the spiral's start.
- */
-function addPurgeTowerToolpathAtZ(
-    extruder: number,
-    z: number,
-    tower: PurgeTowerSpec,
-): PathPoint[] {
-    const toolpath: PathPoint[] = [];
-    const lineSpacing = tower.lineSpacings[extruder] ?? tower.lineSpacings[0];
-    assertPositive(lineSpacing, 'Purge tower line spacing (nozzle diameter)');
-    assertPositive(tower.radius, 'Purge tower radius');
-
-    // The spiral stops once it has wound in by the wall thickness. The floor of one line spacing
-    // keeps a thick wall setting from winding past the centre on a small tower.
-    const innerRadius = Math.max(lineSpacing, tower.radius - PURGE_TOWER_WALL_LINES * lineSpacing);
-
-    let theta = 0;
-    let radius = tower.radius;
-
-    while (radius > innerRadius) {
-        toolpath.push({
-            point: new THREE.Vector3(
-                tower.center.x + radius * Math.cos(theta),
-                tower.center.y + radius * Math.sin(theta),
-                z,
-            ),
-            extruder: extruder,
-            regularSegment: true,
-            role: 'purgeTower',
-            layerHeight: tower.layerHeight,
-        });
-
-        // Stepped along the curve rather than by a fixed angle, so chords stay about the same length.
-        theta += PURGE_TOWER_POINT_SPACING / Math.max(radius, lineSpacing);
-        radius = tower.radius - (lineSpacing * theta) / (Math.PI * 2);
-    }
-
-    // The first point is only how the head gets out to the rim, so nothing is extruded reaching it.
-    if (toolpath.length) {
-        toolpath[0].travel = true;
-        toolpath[0].regularSegment = false;
-    }
-
-    return toolpath;
-}
-
-/**
  * Builds the intermediate travel point that gets the print head from one place to another without
  * dragging it through anything on the way. If the head is above its destination it crosses in x and
  * y first and drops afterwards; otherwise it climbs to the destination's height before crossing.
@@ -784,7 +698,7 @@ function makePurgeTowerBlock(
     const path: PathPoint[] = [];
 
     for (let i = 1; i <= layerCount; i++) {
-        pushAll(path, addPurgeTowerToolpathAtZ(extruder, fromHeight + i * tower.layerHeight, tower));
+        pushAll(path, purgeTowerLayer(extruder, fromHeight + i * tower.layerHeight, tower));
     }
 
     if (path.length) {
@@ -1919,8 +1833,10 @@ export function generateFoamToolpath(
             shellLayerHeight,
             models,
         },
-        // Changing to the support tool and back is what the purge tower is for.
-        supportToolChanges && printer.purgeTower ? makePurgeTowerSpec(printer) : undefined,
+        // Changing to the support tool and back is what the purge tower is for. A tower placed
+        // next to the objects gets its purges once the whole print is known (see
+        // addToolChangePurges); only a tower in the corner is built here, alongside the print.
+        supportToolChanges && printer.purgeTower && !printer.purgeTowerPosition ? makePurgeTowerSpec(printer) : undefined,
         0,
         undefined,
         options.minimumSafeZ,
@@ -2452,7 +2368,9 @@ export function generateAugmentFoamToolpath(
             },
             models,
         },
-        printer.purgeTower ? makePurgeTowerSpec(printer) : undefined,
+        // A tower placed next to the objects is purged on at tool changes once the whole print
+        // is known (see addToolChangePurges); only a tower in the corner is built here.
+        printer.purgeTower && !printer.purgeTowerPosition ? makePurgeTowerSpec(printer) : undefined,
         options.purgeTowerStartHeight ?? 0,
         // With bumps, the extra flat layers are printed once the stack is done and before the
         // first bump, which sits on top of them. (Half a layer below the first height above

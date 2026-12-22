@@ -15,7 +15,7 @@ Every object shows in the `Objects` list with its type. Click an object there (o
 
 Placing objects on the bed:
 - A new object (imported, dropped, or a copy) is put in the free space nearest the middle of the bed (a copy: nearest the original), clear of the other objects.
-- `Arrange` at the top of the `Objects` list (shortcut `A`) packs the Foam and Regular Prints around the middle of the bed, 6 mm apart and clear of the purge line and purge tower. Augmentation objects stay where they are: they are real objects on the bed. Anything taller than the nozzle is also kept out of the print head's reach around a Foam Print or an Augmentation (Printer Settings › Print Head Min/Max X/Y), so the head cannot hit it while it prints foam. With `Print Boundary` on, the reach is measured from the boundary outline, 1 mm outside the object.
+- `Arrange` at the top of the `Objects` list (shortcut `A`) packs the Foam and Regular Prints around the middle of the bed, 6 mm apart and clear of the purge line. The purge tower is then put next to them when you slice (see `Purge Tower` under Printer Settings). Augmentation objects stay where they are: they are real objects on the bed. Anything taller than the nozzle is also kept out of the print head's reach around a Foam Print or an Augmentation (Printer Settings › Print Head Min/Max X/Y), so the head cannot hit it while it prints foam. With `Print Boundary` on, the reach is measured from the boundary outline, 1 mm outside the object.
 - `⧉` on an object's row (shortcut `Ctrl+D`) adds a copy with the same type, orientation and settings. To add several at once, set `Copies` in the object's `Transform` folder and press `Add Copies`. Each copy goes in the free space nearest the original. A copy of an Augmentation starts without a foam area.
 - In the `Transform` folder, `Lay on Face` (shortcut `F`) waits for a click on the object, then turns it so the clicked face rests on the bed (`Esc` cancels). `Snap Model to Plate` rests the object's lowest point on the bed, however it is rotated. After a move with the gizmo, an Augmentation's foam toolpath is worked out again where the object now is.
 - When a file is sliced or exported, the app warns by name about any object that stands in the print head's reach while foam prints next to it.
@@ -118,8 +118,12 @@ Every control in the panel has a tooltip with the same description as below; hov
     - `Filament Diameter (mm)`: The diameter of the filament being used.
     - `Print Head Min/Max X/Y (mm)`: The corners defining the dimensions of the print head's width and length. The coordinates (0, 0) are the position of the nozzle. This is used for collision detection.
     - `Multiple Toolheads`: If checked, the printer is a tool changer and each extruder is its own tool. If not checked, a change of extruder becomes a filament change.
-    - `Purge Tower`: If checked, a purge tower is printed when the tool changes.
-    - `Extruders` folder, one `Extruder N` folder per extruder:
+    - `Purge Tower`: If checked, a purge tower is printed when the tool changes: right after each tool change, the new tool pushes out 15 mm of filament on the tower before it prints.
+        - Where it goes: when you slice, the tower (`purgeTowerRadius`, 10 mm) is put in the free spot nearest the middle of the objects that keeps it, and the objects, out of each other's print head reach (`Print Head Min/Max X/Y`).
+        - At each tool change the head, still holding the old tool, rises straight up to 10 mm above everything printed so far, the tower included. The tool is parked and the new one picked at that height. The new tool crosses to above the tower, goes straight down and purges a few tower layers (as many as 15 mm of filament takes). Then it pulls the filament back by its `Purge Retract`, wipes 10 mm back over the end of the purge so a string breaks on the tower, rises straight up again, crosses to above where printing carries on, goes straight down to it and pushes the filament back out there. The moves to and from the dock, the tower and the print run at 150 mm/s (9000 mm/min), the wipe at 50 mm/s, so the hot tool has little time to ooze; the printer holds vertical moves to its Z axis's own speed limit. The tower only grows at tool changes, so it can be lower than the print; that is safe because no object is within the head's reach of it.
+        - If there is no free spot near the objects, the tower goes in the far corner of the bed, with a warning. There the tower is built up alongside the print as before, layer for layer, by whichever tool is picked, because nothing keeps the head clear of it.
+        - With `Multiple Toolheads` on, every tool change, with or without the tower, first rises 10 mm above everything printed, and the new tool comes back from the dock at that height and goes straight down, instead of moving in a straight line between the dock and the print. These moves run at 150 mm/s too.
+    - `Extruders` folder, one `Extruder N` folder per extruder. The printer starts with four: 0 prints the foam, 1 the sensing foam, 2 is loaded with TPU and 3 with PLA (215 °C; it prints supports and Regular Prints by default).
         - `Nozzle Diameter (mm)`: The diameter of the extruder's nozzle.
         - `Nozzle Length (mm)`: The length of the nozzle from the tip to the base of the print head.
         - `Nozzle Tip Width (mm)`: Outer diameter of the flat tip of the nozzle, around the hole. About 1 mm on a Prusa XL.
@@ -132,6 +136,7 @@ Every control in the panel has a tooltip with the same description as below; hov
         - `Idle Temperature (°C)`: Standby temperature while the extruder is parked.
         - `Travel Speed (mm/min)`: Print head speed for moves that do not extrude.
         - `Filament Density (g/cm³)`: Density of the filament in this extruder, for the filament weight in the slice summary (TPU is about 1.21, PLA 1.24, PETG 1.27).
+        - `Purge Retract (mm)`: Filament pulled back after this tool purges on the purge tower, before it travels to the print, and pushed back out once it is there. Keeps the tool from oozing and stringing on the way. Keep it short for TPU (about 1 mm), which can buckle in the extruder. It starts at 1 mm for the TPU extruders and 0.8 mm for the PLA one.
 - `Slicer Settings` folder:
     - `Fermat Spiral Infill`: If checked, infill patterns will be generated with fermat spirals. If not checked the slicer will generate a rectilinear pattern.
     - `Print Boundary`: if checked, the printer will print a boundary around the model. If selected when augmenting, the printer will also pause the print after the boundary is made, so you can place your object in the and then resume the augmentation.
@@ -162,7 +167,7 @@ These are in each everyday model's folder.
     - `Outward Offset (mm)`: How far offset outwards the initial layer should be. This is used to potentially create a scaffold around the model when augmenting.
     - `Initial Foam Layers`: How many foam layers should be printing using the initial parameters before switching to the regular parameters.
 - `Sensing Parameters` folder:
-    - The same parameters as in the Foam Parameters folder, used instead of them inside areas selected as sensing area. Values that differ from the Foam Parameters are highlighted.
+    - The same parameters as in the Foam Parameters folder, used instead of them inside areas selected as sensing area. They start with the same values as the Foam Parameters. Values that differ from the Foam Parameters are highlighted.
 - `Augmentation Settings` folder:
     - `Select Augment Model`: This button allows you to choose a model to augment your current model with. This allows you to customize the surface of your augment with any model. This will only work if the "Curved Augmentation" option is selected.
     - `Curved Augmentation`: If checked, the slicer will generate augmentations that curve into the selected augment model's shape. If checked but no model is selected, it will default to creating a flat surface.
@@ -195,7 +200,7 @@ These are in the folder of each `Regular Print` object. Settings marked *(PrusaS
 - `Support Style` *(PrusaSlicer)*: Grid, Snug or Organic (tree) supports. Only used while Supports is on.
 - `Overhang Threshold (°)` *(PrusaSlicer)*: Surfaces flatter than this angle get support; 0 lets PrusaSlicer decide. Only used while Supports is on.
 - `Brim Width (mm)` *(PrusaSlicer)*: Width of a flat ring around the part's first layer, to stop corners lifting. 0 prints none.
-- `Extruder`: Which extruder prints the part.
+- `Extruder`: Which extruder prints this part (0 is the first one). Its temperature and nozzle come from Printer Settings › Extruders. It starts as extruder 3, the PLA one.
 - `Print Speed (mm/min)`: Speed of the print head while extruding. With PrusaSlicer, every kind of line is printed at this speed (walls, infill, bridges, supports, gap fill); travel moves use the extruder's travel speed.
 - `First Layer Speed (mm/min)` *(PrusaSlicer)*: Speed of every move on the first layer.
 - `Print Profile` *(PrusaSlicer)*: Prusa's print profile to start from (speeds with `Use Profile Speeds`, accelerations, seams, bridging, ...). The settings above win where they overlap. Only the profiles that suit the `PrusaSlicer Printer` are offered.
@@ -208,7 +213,7 @@ These are in the `Supports` folder of each `Foam Print` object (see **How a Foam
 - `Support Style`: Grid (a sturdy block, easy to remove), Snug (hugs the overhang and uses less material) or Organic (branching trees that touch the object only where needed).
 - `Overhang Threshold (°)`: Surfaces flatter than this angle, measured from the bed, get support; steeper ones are printed without. 0 lets PrusaSlicer decide.
 - `Support Gap (mm)`: How far the supports keep from the sides of the object. Closer than about 2 mm, the supports and the walls beside them have to be built up together a layer at a time, with a tool change each time (on a 21 mm arch: 102 tool changes at PrusaSlicer's usual 0.3 mm, 10 at 2 mm).
-- `Support Extruder`: Which extruder prints the supports (0 is the first one, which prints the foam). Load it with a material the foam does not stick to, such as PLA. Its temperature and nozzle come from Printer Settings › Extruders, and the supports are sliced in layers half its nozzle thick.
+- `Support Extruder`: Which extruder prints the supports (0 is the first one, which prints the foam). Load it with a material the foam does not stick to, such as PLA. Its temperature and nozzle come from Printer Settings › Extruders. It starts as extruder 3, the PLA one. The supports are sliced in layers half its nozzle thick.
 - `Support Speed (mm/min)`: Speed of the print head while it prints the supports.
 
 # Presets
@@ -302,7 +307,7 @@ The tables say what each test file is there to keep working. A file that fails p
 
 | Test file | What it supports | What it checks |
 |---|---|---|
-| `toolpath/buildGcode.test.ts` | Writing the G-code file | Tool changes and heaters across several models; refusing a toolpath outside the machine; purge positions; the material swap for initial layers; start G-code and feed rates; the part cooling fan; `Test Sweep (Dry Run)` |
+| `toolpath/buildGcode.test.ts` | Writing the G-code file | Tool changes and heaters across several models; refusing a toolpath outside the machine; purge positions, and the purge tower where placement put it; the four extruders the printer starts with, and sensing settings equal to the foam settings; the material swap for initial layers; start G-code and feed rates; the part cooling fan; `Test Sweep (Dry Run)` |
 | `toolpath/gcodeActions.test.ts` | The `Slice Prints` and export buttons | The approach to the start of a print, and from one foam print to another, above the regular prints; reporting head collisions after slicing; exporting only while the slice is up to date |
 | `toolpath/plateSlice.test.ts` | The slice summary, and marking a slice out of date | Layer counts per object; time and filament per tool; noticing every change to the plate |
 | `toolpath/printEstimate.test.ts` | The time and filament estimate, and the `M73` progress lines | Move times with acceleration and jerk; filament per tool; pauses and tool changes; progress that only counts up |
@@ -314,7 +319,7 @@ The tables say what each test file is there to keep working. A file that fails p
 |---|---|---|
 | `utils/arrange.test.ts` | `Arrange`, where a new object is put, and the warning about objects in the print head's reach | Finding free space; packing objects clear of each other and of fixed ones; objects that do not fit |
 | `utils/geometryUtils.test.ts` | Area selection | Convex hulls and counting crossings of a ray |
-| `gui/placement.test.ts` | `Snap Model to Plate`, `Lay on Face`, and the print head's reach used by `Arrange` and placement | A turned model resting its lowest point on the bed; the reach growing by the boundary outline when `Print Boundary` is on |
+| `gui/placement.test.ts` | `Snap Model to Plate`, `Lay on Face`, and the print head's reach used by `Arrange` and placement | A turned model resting its lowest point on the bed; the reach growing by the boundary outline when `Print Boundary` is on; where the purge tower goes: near the objects and out of the head's reach of them, or the corner when there is no room |
 | `gui/modelActions.test.ts` | Deleting and moving an object | Everything that belongs to an object going with it |
 | `gui/objectSummary.test.ts` | The status text in the `Objects` list and the slice summary | What each object still needs; sizes, durations and the estimate in words |
 | `gui/presetFormat.test.ts` | `Export Preset` and `Import Preset` | Every setting written and read back, the `regular.…` and `support.…` lines included; older preset files; refusing a file with an invalid line |

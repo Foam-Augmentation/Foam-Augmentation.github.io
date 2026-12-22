@@ -224,6 +224,19 @@ describe('validation before emission (G5)', () => {
     });
 });
 
+describe('the default printer', () => {
+    it('has four extruders: TPU, conductive TPU, TPU and PLA', () => {
+        const printer = new Printer();
+        expect(printer.extruders.map(e => e.filamentDensity)).toEqual([1.21, 1.21, 1.21, 1.24]);
+        expect(printer.extruders[3].print_temp_extruder).toBe(215);
+    });
+
+    it('starts the sensing settings the same as the foam settings', () => {
+        const printer = new Printer();
+        expect(printer.getVTPSettings(1)).toEqual(printer.getVTPSettings(0));
+    });
+});
+
 describe('purge positions follow the printer config (G5)', () => {
     it('puts the purge tower in the far corner of the configured bed', () => {
         const printer = new Printer();
@@ -232,6 +245,12 @@ describe('purge positions follow the printer config (G5)', () => {
         printer.machine_depth = 250;
         printer.machine_depth_y = 210;
         expect(printer.purgeTowerCenter().toArray()).toEqual([235, 195]);
+    });
+
+    it('puts the purge tower where slicing placed it, when it has', () => {
+        const printer = new Printer();
+        printer.purgeTowerPosition = new THREE.Vector2(150, 90);
+        expect(printer.purgeTowerCenter().toArray()).toEqual([150, 90]);
     });
 });
 

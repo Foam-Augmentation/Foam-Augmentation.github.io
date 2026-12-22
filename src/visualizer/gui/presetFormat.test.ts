@@ -29,6 +29,7 @@ function makeExtruder(): ExtruderValues {
     print_temp_extruder: 230,
     idle_temp_extruder: 70,
     filamentDensity: 1.21,
+    purgeRetract: 1,
     color: 0x00ff00,
   };
 }

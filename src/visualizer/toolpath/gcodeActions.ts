@@ -17,7 +17,7 @@ import { disposeObject3D } from '../gui/modelActions';
 import { plateFingerprint, summarizePlate } from './plateSlice';
 import { buildPrintGcodeWithEstimate, combineToolpaths, getPurgeTowerHeight } from './buildGcode';
 import { describeEstimate } from '../gui/objectSummary';
-import { describeHeadConflicts } from '../gui/placement';
+import { describeHeadConflicts, placePurgeTower } from '../gui/placement';
 import { describeHeadCollisions, findHeadCollisions, type HeadCollisionReport } from './printCollision';
 import { saveGcodeToFile } from './saveGcodeToFile';
 import { defaultDownloadName } from '../gui/downloadName';
@@ -49,6 +49,7 @@ export function saveAugmentGcode(visualizer: Visualizer): Promise<void> {
     }
 
     return withBusy('Generating G-code…', () => {
+        placeTowerOrWarn(visualizer);
         const toolpaths: PathPoint[][] = [];
         let purgeTowerHeight = 0;
         // The highest point of everything printed so far, which later models have to stay clear of.
@@ -178,6 +179,18 @@ async function sliceRegularModels(
 }
 
 /**
+ * Puts the purge tower next to the objects (see placePurgeTower), and says so when there is no
+ * room for it there and it goes in the far corner of the bed instead.
+ *
+ * @param {Visualizer} visualizer The visualizer holding the models and the printer.
+ */
+function placeTowerOrWarn(visualizer: Visualizer): void {
+    if (!placePurgeTower(visualizer) && visualizer.printer.purgeTower) {
+        notify('There is no room for the purge tower next to the objects, clear of the print head, so it is in the far corner of the bed if one is printed. Check that the head clears it.', 'warning');
+    }
+}
+
+/**
  * Has PrusaSlicer work out the supports of the Foam Prints that ask for them (see
  * sliceFoamSupports). Supports need PrusaSlicer: in a plain browser, or without PrusaSlicer, the
  * objects are printed without them, with a warning.
@@ -299,6 +312,7 @@ export function slicePlate(visualizer: Visualizer): Promise<void> {
         const printer = visualizer.printer;
         // The old slice's preview goes now, so it is never shown next to the new one.
         visualizer.invalidatePlateSlice();
+        placeTowerOrWarn(visualizer);
 
         const regular = await sliceRegularModels(visualizer, regularModels);
         const regularPath = regular.toolpath;
@@ -337,7 +351,7 @@ export function slicePlate(visualizer: Visualizer): Promise<void> {
 
         const { gcode, estimate } = buildPrintGcodeWithEstimate(printer, toolpaths);
         // The whole file in the order it prints, moves between objects included.
-        const plateToolpath = combineToolpaths(toolpaths);
+        const plateToolpath = combineToolpaths(toolpaths, printer);
         // With "Check Collisions" on, the finished toolpath is checked against what it has
         // printed by then. Without it, only the objects' outlines are compared (see below).
         const headCollisions = printer.checkCollisions ? checkPlateForHeadCollisions(visualizer, plateToolpath) : undefined;

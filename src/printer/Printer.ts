@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ToolpathConfig } from "../visualizer/types/modelTypes";
 import type { PathPoint } from "../visualizer/toolpath/pathTypes";
-import { DEFAULT_PRUSA_PRINTER_PROFILE, MOTION_COMMANDS, PURGE_LINE_LIFT } from "../visualizer/toolpath/toolpathConstants";
+import { DEFAULT_PRUSA_PRINTER_PROFILE, MOTION_COMMANDS, PURGE_LINE_LIFT, PURGE_RETRACT_SPEED, TOOLCHANGE_CROSSING_SPEED, TRAVEL_CLEARANCE } from "../visualizer/toolpath/toolpathConstants";
 
 export interface Extruder {
   /** Nozzle diameter (in mm) */
@@ -26,6 +26,11 @@ export interface Extruder {
   idle_temp_extruder: number;
   /** Density of the filament (g/cm³), for the filament weight of a print. */
   filamentDensity: number;
+  /**
+   * Filament (mm) pulled back after the tool's purge on the purge tower, before it travels to the
+   * print, and pushed back out once it is there. Keeps the tool from oozing on the way.
+   */
+  purgeRetract: number;
   color: number;
 }
 
@@ -86,6 +91,7 @@ export function createDefaultExtruder(): Extruder {
     print_temp_extruder: 230,
     idle_temp_extruder: 70,
     filamentDensity: 1.21,
+    purgeRetract: 1,
     color: 0x5fd38d
   };
 }
@@ -131,6 +137,8 @@ export interface EmitterState {
   outsideFan?: string;
   /** True while the part cooling fan runs because an outside slicer's line turned it on. */
   fanOn?: boolean;
+  /** The highest point printed so far (mm), which a tool change rises clear of. */
+  highestPrinted?: number;
 }
 
 /**
@@ -255,6 +263,11 @@ export default class Printer {
   public purgeTower: boolean;
   /** Outer radius of the purge tower (in mm) */
   public purgeTowerRadius: number;
+  /**
+   * Where the purge tower stands, when slicing has placed it next to the objects on the plate
+   * (see placePurgeTower). Undefined: the far corner of the bed (see purgeTowerCenter).
+   */
+  public purgeTowerPosition?: THREE.Vector2;
   /** Distance kept between the bed edges and the purge line / purge tower (in mm) */
   public bedMargin: number;
 
@@ -290,6 +303,7 @@ export default class Printer {
         print_temp_extruder: 230,
         idle_temp_extruder: 70,
         filamentDensity: 1.21, // TPU
+        purgeRetract: 1, // TPU: a short, slow retraction, so it does not buckle in the extruder
         color: 0x5fd38d
       },
       {//conductive TPU extruder
@@ -304,7 +318,38 @@ export default class Printer {
         print_temp_extruder: 240,
         idle_temp_extruder: 70,
         filamentDensity: 1.21, // TPU
+        purgeRetract: 1, // TPU: a short, slow retraction, so it does not buckle in the extruder
         color: 0xf2a65a
+      },
+      {// second TPU extruder
+        nozzleDiameter: 0.4,
+        nozzleLength: 4.5,
+        nozzleTipWidth: NEXTRUDER_NOZZLE.tipWidth,
+        nozzleConeHeight: NEXTRUDER_NOZZLE.coneHeight,
+        nozzleConeWidth: NEXTRUDER_NOZZLE.coneWidth,
+        nozzleBodyWidth: NEXTRUDER_NOZZLE.bodyWidth,
+        dieSwelling: 1.0,
+        printHead_speed_when_free_move: 1000,
+        print_temp_extruder: 230,
+        idle_temp_extruder: 70,
+        filamentDensity: 1.21, // TPU
+        purgeRetract: 1, // TPU: a short, slow retraction, so it does not buckle in the extruder
+        color: 0x5fb7d3
+      },
+      {// PLA extruder, for the supports of Foam Prints
+        nozzleDiameter: 0.4,
+        nozzleLength: 4.5,
+        nozzleTipWidth: NEXTRUDER_NOZZLE.tipWidth,
+        nozzleConeHeight: NEXTRUDER_NOZZLE.coneHeight,
+        nozzleConeWidth: NEXTRUDER_NOZZLE.coneWidth,
+        nozzleBodyWidth: NEXTRUDER_NOZZLE.bodyWidth,
+        dieSwelling: 1.0,
+        printHead_speed_when_free_move: 1000,
+        print_temp_extruder: 215,
+        idle_temp_extruder: 70,
+        filamentDensity: 1.24, // PLA
+        purgeRetract: 0.8,
+        color: 0xb07cd8
       }
     ];
     this.purgeTower = true;
@@ -315,29 +360,19 @@ export default class Printer {
     this.machine_height = 360; // Prusa XL max Z
     this.diameter_filament = 1.75;
     this.globalVTPSettings = {
-      V_Star: 0.15,
-      Edot: 50,
-      deltaZ: 1.7,
+      V_Star: 0.154,
+      Edot: 35,
+      deltaZ: 1.2,
       ZOffset: 3.38,
-      H_star: 6.0,
+      H_star: 5.0,
       useFermatSpirals: false,
-      deltaL:1.7,
-      deltaLEnd: 1.7,
-      hStarEnd: 6.0,
-      vStarEnd: 0.15
+      deltaL:1.3,
+      deltaLEnd: 1.3,
+      hStarEnd: 5.0,
+      vStarEnd: 0.154
     };
-    this.senseVTPSettings = {
-      V_Star: 0.15,
-      Edot: 50,
-      deltaZ: 1.7,
-      ZOffset: 3.38,
-      H_star: 6.0,
-      useFermatSpirals: false,
-      deltaL:1.7,
-      deltaLEnd: 1.7,
-      hStarEnd: 6.0,
-      vStarEnd: 0.15
-    };
+    // The same as the foam's, so a sensing area prints like the foam around it until it is changed.
+    this.senseVTPSettings = { ...this.globalVTPSettings };
     this.generateBoundary = false;
     this.purgeLine = true;
     this.checkCollisions = false;
@@ -411,12 +446,15 @@ export default class Printer {
   }
 
   /**
-   * Where the purge tower stands: in the far corner of the bed (maximum x and y), one bed margin
-   * in from both edges. On the default 360 x 360 Prusa XL bed that is (345, 345).
+   * Where the purge tower stands: at {@link purgeTowerPosition} once slicing has placed it next
+   * to the objects on the plate (see placePurgeTower), and otherwise in the far corner of the bed
+   * (maximum x and y), one bed margin in from both edges. On the default 360 x 360 Prusa XL bed
+   * that corner is (345, 345).
    *
    * @returns {THREE.Vector2} The center of the purge tower.
    */
   public purgeTowerCenter(): THREE.Vector2 {
+    if (this.purgeTowerPosition) return this.purgeTowerPosition.clone();
     const inset = this.bedMargin + this.purgeTowerRadius;
     return new THREE.Vector2(this.machine_depth - inset, this.machine_depth_y - inset);
   }
@@ -450,7 +488,7 @@ export default class Printer {
    * @param {number} extruder The extruder index.
    * @returns {Extruder} The extruder's settings.
    */
-  private requireExtruder(extruder: number): Extruder {
+  public requireExtruder(extruder: number): Extruder {
     const e = this.extruders[extruder];
     if (!e) {
       throw new Error(`The toolpath uses extruder ${extruder}, but the printer only has ${this.extruders.length} extruder(s).`);
@@ -838,10 +876,11 @@ ${APP_ACCELERATION}
    *
    * @param {THREE.Vector3} target - The target coordinates.
    * @param {number} extruder - The active extruder, whose travel speed is used. Defaults to the last active one.
+   * @param {number} [speed] - The speed (mm/min) to move at instead of the extruder's travel speed.
    * @returns {string} The G-code command for moving to the target position.
    */
-  public moveToPosition(target: THREE.Vector3, extruder: number = this.activeExtruder): string {
-    return `G0 X${target.x.toFixed(6)} Y${target.y.toFixed(6)} Z${target.z.toFixed(6)} F${this.requireExtruder(extruder).printHead_speed_when_free_move}`;
+  public moveToPosition(target: THREE.Vector3, extruder: number = this.activeExtruder, speed?: number): string {
+    return `G0 X${target.x.toFixed(6)} Y${target.y.toFixed(6)} Z${target.z.toFixed(6)} F${speed ?? this.requireExtruder(extruder).printHead_speed_when_free_move}`;
   }
 
   /**
@@ -1027,7 +1066,27 @@ ${APP_ACCELERATION}
             state.initialMaterialLoaded.set(0, upcoming);
           }
         }
-        body_gcode.push(this.switchExtruder(point.extruder, state.extruder, materialNote));
+        if (this.multipleToolheads && state.extruder !== null) {
+          // The firmware parks and picks in straight lines between the head and the dock, so the
+          // head first rises clear of everything printed, and the new tool comes back at that
+          // height and goes straight down to where printing carries on.
+          const safeZ = Math.min(this.machine_height, Math.max(lastTarget.z, (state.highestPrinted ?? -Infinity) + TRAVEL_CLEARANCE));
+          if (safeZ > lastTarget.z) {
+            body_gcode.push(`G0 Z${safeZ.toFixed(4)} F${TOOLCHANGE_CROSSING_SPEED} ; rise clear of the print before the tool change`);
+          }
+          body_gcode.push(this.switchExtruder(point.extruder, state.extruder, materialNote));
+          // A travel goes to its own point; an extrusion starts where the head was.
+          const landing = point.travel ? currentPoint : lastTarget;
+          const above = new THREE.Vector3(landing.x, landing.y, Math.max(safeZ, landing.z));
+          // Fast, so the hot tool has little time to ooze on the way.
+          body_gcode.push(`${this.moveToPosition(above, point.extruder, TOOLCHANGE_CROSSING_SPEED)} ; back from the dock above the print`);
+          if (above.z > landing.z) {
+            body_gcode.push(`${this.moveToPosition(landing, point.extruder, TOOLCHANGE_CROSSING_SPEED)} ; straight down`);
+          }
+          lastTarget = landing;
+        } else {
+          body_gcode.push(this.switchExtruder(point.extruder, state.extruder, materialNote));
+        }
         state.extruder = point.extruder;
       }
 
@@ -1138,6 +1197,13 @@ ${APP_ACCELERATION}
         );
       }
 
+      if (point.filamentMove && !this.testSweep) {
+        body_gcode.push(`G1 E${point.filamentMove.toFixed(4)} F${PURGE_RETRACT_SPEED} ; ${point.filamentMove < 0 ? "retract" : "push the filament back out"}`);
+      }
+
+      if (!point.travel && !(currentPoint.z <= (state.highestPrinted ?? -Infinity))) {
+        state.highestPrinted = currentPoint.z;
+      }
       lastTarget = currentPoint;
     }
 

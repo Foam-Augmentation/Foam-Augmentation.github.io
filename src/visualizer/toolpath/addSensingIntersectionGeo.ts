@@ -5,6 +5,7 @@ import { createSelectedMeshFromHighlight } from '../interactions/createSelectedM
 import { resampleSelection } from './sampleSelectedMesh';
 import { generateAugmentFoamToolpath } from './generateFoamToolpath';
 import { notify } from '../gui/notify';
+import { placePurgeTower } from '../gui/placement';
 
 /**
  * Adds a sensing intersection geometry to an EverydayModel.
@@ -276,6 +277,7 @@ function _regenerateAfterSenseChange(visualizer: Visualizer, modelObj: EverydayM
   }
   try {
     resampleSelection(visualizer, modelObj);
+    placePurgeTower(visualizer);
     generateAugmentFoamToolpath(visualizer, modelObj);
   } catch (error) {
     console.error(error);
