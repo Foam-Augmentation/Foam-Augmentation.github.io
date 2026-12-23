@@ -10,8 +10,11 @@ import {
     makePurgeLine,
     visualizeToolpath,
 } from './generateFoamToolpath';
-import { getPrusaSlicerBridge, isPrusaSlicerAvailable, sliceRegularParts, type RegularSlicerUsed } from './prusaSlicer';
-import { sliceFoamSupports, type SupportIsland } from './foamSupports';
+import { getPrusaSlicerBridge, sliceRegularParts, type RegularSlicerUsed } from './prusaSlicer';
+import { PrusaConnection } from './prusaConnection';
+import { DEFAULT_FOAM_SHELL_CONFIG, validateFoamShellConfig } from './foamShells';
+import type { SupportIsland } from './foamSupports';
+import type { ShellSlice } from '../utils/shellRegions';
 import { resampleSelection } from './sampleSelectedMesh';
 import { disposeObject3D } from '../gui/modelActions';
 import { plateFingerprint, summarizePlate } from './plateSlice';
@@ -190,40 +193,56 @@ function placeTowerOrWarn(visualizer: Visualizer): void {
     }
 }
 
+/** What PrusaSlicer worked out for the Foam Prints on the plate, by object id. */
+interface FoamPrusaParts {
+    shells?: Map<number, ShellSlice>;
+    supports?: Map<number, SupportIsland[]>;
+}
+
 /**
- * Has PrusaSlicer work out the supports of the Foam Prints that ask for them (see
- * sliceFoamSupports). Supports need PrusaSlicer: in a plain browser, or without PrusaSlicer, the
- * objects are printed without them, with a warning.
+ * Has PrusaSlicer work out the shells (walls, bottom layers and top layers) of the Foam Prints, and the
+ * supports of those that ask for them (see PrusaConnection). In a plain browser, or without
+ * PrusaSlicer, the objects get the built-in walls only, with a warning when that leaves out
+ * something they ask for.
  *
  * @param {Visualizer} visualizer The visualizer holding the printer.
  * @param {EverydayModel[]} models The objects whose kind is `foam`.
- * @returns {Promise<Map<number, SupportIsland[]>>} Each object's supports, by object id.
- * @throws {Error} If a support setting is invalid, or PrusaSlicer fails.
+ * @returns {Promise<FoamPrusaParts>} What PrusaSlicer worked out. Empty without PrusaSlicer.
+ * @throws {Error} If a shell or support setting is invalid, or PrusaSlicer fails.
  */
-async function sliceFoamModelSupports(visualizer: Visualizer, models: EverydayModel[]): Promise<Map<number, SupportIsland[]>> {
-    const wanted = models.filter(model => model.supportConfig && model.supportConfig.supports !== 'none');
-    if (!wanted.length) return new Map();
-    const bridge = getPrusaSlicerBridge();
-    if (!bridge || !(await isPrusaSlicerAvailable(bridge))) {
-        notify(`Supports are worked out by PrusaSlicer, which only the desktop app with PrusaSlicer installed can run, so ${wanted.map(model => `“${model.name}”`).join(', ')} ${wanted.length === 1 ? 'is' : 'are'} printed without supports.`, 'warning');
-        return new Map();
+async function sliceFoamModelsWithPrusa(visualizer: Visualizer, models: EverydayModel[]): Promise<FoamPrusaParts> {
+    if (!models.length) return {};
+    const shellConfigOf = (model: EverydayModel) => model.shellConfig ?? DEFAULT_FOAM_SHELL_CONFIG;
+    const supported = models.filter(model => model.supportConfig && model.supportConfig.supports !== 'none');
+    models.forEach(model => validateFoamShellConfig(visualizer.printer, shellConfigOf(model), model.name));
+
+    const prusa = await PrusaConnection.open(visualizer.printer);
+    if (!prusa) {
+        const warnWithout = (without: string, left: EverydayModel[]) => {
+            if (!left.length) return;
+            notify(`Only the desktop app with PrusaSlicer installed can make ${without}, so ${left.map(model => `“${model.name}”`).join(', ')} ${left.length === 1 ? 'is' : 'are'} printed without them.`, 'warning');
+        };
+        warnWithout('supports', supported);
+        // Bottom layers are on by default, so without the desktop app they go unmentioned here: the
+        // Shell folder says so.
+        warnWithout('top layers', models.filter(model => shellConfigOf(model).topLayers));
+        if (getPrusaSlicerBridge()) {
+            notify('PrusaSlicer was not found, so the walls of the Foam Prints are the built-in ones, without bottom or top layers. Choose it under Slicer → Locate PrusaSlicer….', 'warning');
+        }
+        return {};
     }
-    const notes: string[] = [];
-    const supports = await sliceFoamSupports(
-        visualizer.printer,
-        wanted.map(model => ({
-            // Rotation and scale are baked into the copy; the position is added as an offset.
-            mesh: getTransformedMesh(model.mesh),
-            offset: model.mesh.position.clone(),
-            config: model.supportConfig!,
-            name: model.name,
-            objectId: model.objectId,
-        })),
-        bridge,
-        notes,
-    );
-    notes.forEach(note => notify(note, 'warning'));
-    return supports;
+
+    const fromPrusa = await prusa.foamPrints(models.map(model => ({
+        // Rotation and scale are baked into the copy; the position is added as an offset.
+        mesh: getTransformedMesh(model.mesh),
+        offset: model.mesh.position.clone(),
+        name: model.name,
+        objectId: model.objectId,
+        shellConfig: shellConfigOf(model),
+        supportConfig: model.supportConfig,
+    })));
+    prusa.notes.forEach(note => notify(note, 'warning'));
+    return fromPrusa;
 }
 
 /**
@@ -282,7 +301,8 @@ function highestZ(toolpath: PathPoint[]): number {
  * behind a busy overlay because slicing blocks the page.
  *
  * Regular prints come first, all of them together layer by layer; the foam prints follow.
- * Foam prints with supports on get them from PrusaSlicer first (see sliceFoamModelSupports).
+ * Foam prints get their walls, bottom and top layers and supports from PrusaSlicer first (see
+ * sliceFoamModelsWithPrusa).
  * Between the two the head rises clear of everything printed so far and crosses to the first
  * foam point at that height. Augmentation objects are not part of this file (see
  * {@link saveAugmentGcode}).
@@ -322,9 +342,9 @@ export function slicePlate(visualizer: Visualizer): Promise<void> {
         // The whole plate is drawn below, in print order; the foam slicer need not draw its part.
         // The foam's moves across the bed must clear the finished regular parts.
         const regularSafeZ = highestZ(regularPath) + TRAVEL_CLEARANCE;
-        const supports = await sliceFoamModelSupports(visualizer, foamModels);
+        const fromPrusa = await sliceFoamModelsWithPrusa(visualizer, foamModels);
         const foamPath = foamModels.length
-            ? generateFoamToolpath(visualizer, foamModels, { preview: false, supports, ...(regularPath.length ? { purgeLine: false, minimumSafeZ: regularSafeZ } : {}) })
+            ? generateFoamToolpath(visualizer, foamModels, { preview: false, ...fromPrusa, ...(regularPath.length ? { purgeLine: false, minimumSafeZ: regularSafeZ } : {}) })
             : [];
 
         const toolpaths: PathPoint[][] = [];

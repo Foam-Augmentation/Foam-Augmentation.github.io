@@ -14,10 +14,12 @@
  *     initialOffset 0
  *     regular.layerHeight 0.2        <- model regular-print setting (regularConfig)
  *     support.supports buildplate    <- model Foam Print support setting (supportConfig)
+ *     shell.perimeters 2              <- model Foam Print shell setting (shellConfig)
  *
  * Older files still import: version 2 has no `regular.*` lines, and version 1 (written before
  * the version line existed) also has no `presetVersion`, `initial.*` and `initialOffset` lines.
- * Files without `support.*` lines (written before Foam Print supports) still import too.
+ * Files without `support.*` or `shell.*` lines (written before Foam Prints had those settings)
+ * still import too.
  *
  * Import is parse → validate → commit: `parsePreset` never touches application state, and a
  * preset with any invalid line is rejected as a whole, so a bad file cannot leave the
@@ -38,6 +40,8 @@ import {
   REGULAR_SPECS,
   RegularKey,
   SettingKey,
+  SHELL_SPECS,
+  ShellKey,
   SUPPORT_SPECS,
   SupportKey,
 } from './paramSpecs';
@@ -68,6 +72,8 @@ export interface ModelTarget {
   regularConfig?: object;
   /** The model's Foam Print support settings (`FoamSupportConfig`), if it has them. */
   supportConfig?: object;
+  /** The model's Foam Print shell settings (`FoamShellConfig`), if it has them. */
+  shellConfig?: object;
 }
 
 /** The result of parsing a preset file. Nothing is applied until `errors` is empty. */
@@ -90,6 +96,8 @@ export interface ParsedPreset {
   regular: Partial<Record<RegularKey, PresetValue>>;
   /** Validated Foam Print support settings (supportConfig). */
   support: Partial<Record<SupportKey, PresetValue>>;
+  /** Validated Foam Print shell settings (shellConfig). */
+  shell: Partial<Record<ShellKey, PresetValue>>;
   /** Lines that were ignored (unknown keys). The preset can still be applied. */
   warnings: string[];
   /** Lines that are invalid. The preset must not be applied if there are any. */
@@ -108,7 +116,8 @@ export function hasModelSection(preset: ParsedPreset): boolean {
     Object.keys(preset.initial).length > 0 ||
     preset.initialOffset !== undefined ||
     Object.keys(preset.regular).length > 0 ||
-    Object.keys(preset.support).length > 0
+    Object.keys(preset.support).length > 0 ||
+    Object.keys(preset.shell).length > 0
   );
 }
 
@@ -184,6 +193,7 @@ export function parsePreset(text: string): ParsedPreset {
     initial: {},
     regular: {},
     support: {},
+    shell: {},
     warnings: [],
     errors: [],
   };
@@ -289,6 +299,17 @@ export function parsePreset(text: string): ParsedPreset {
       return;
     }
 
+    if (key.startsWith('shell.')) {
+      const field = key.slice('shell.'.length);
+      const spec = specFor(SHELL_SPECS, field);
+      if (!spec) {
+        preset.warnings.push(`${where}: unknown shell setting "${field}" ignored`);
+      } else {
+        take(spec, value => { preset.shell[field as ShellKey] = value; });
+      }
+      return;
+    }
+
     if (key === 'initialOffset') {
       take(INITIAL_OFFSET_SPEC, value => { preset.initialOffset = value as number; });
       return;
@@ -379,6 +400,9 @@ export function applyPresetToModel(preset: ParsedPreset, model: ModelTarget): vo
   if (model.supportConfig) {
     Object.assign(model.supportConfig, preset.support);
   }
+  if (model.shellConfig) {
+    Object.assign(model.shellConfig, preset.shell);
+  }
 }
 
 /**
@@ -434,6 +458,14 @@ export function serializePreset(settings: SettingsTarget, model?: ModelTarget | 
       lines.push('', '# Foam Print supports');
       for (const key of Object.keys(SUPPORT_SPECS)) {
         if (supportConfig[key] !== undefined) lines.push(`support.${key} ${supportConfig[key]}`);
+      }
+    }
+
+    if (model.shellConfig) {
+      const shellConfig = model.shellConfig as { [key: string]: unknown };
+      lines.push('', '# Foam Print shell');
+      for (const key of Object.keys(SHELL_SPECS)) {
+        if (shellConfig[key] !== undefined) lines.push(`shell.${key} ${shellConfig[key]}`);
       }
     }
   }

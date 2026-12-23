@@ -328,13 +328,36 @@ export const SUPPORT_SPECS = {
   } as EnumSpec,
   supportThreshold: num('Overhang Threshold (°)', 0, 90, 1, 'Surfaces flatter than this angle, measured from the bed, get support; steeper ones are printed without. 0 lets PrusaSlicer decide from how far each layer overhangs the one below.', true),
   supportExtruder: num('Support Extruder', 0, 9, 1, 'Which extruder prints the supports (0 is the first one, which prints the foam). Load it with a material the foam does not stick to, such as PLA. Its temperature and nozzle come from Printer Settings › Extruders. It starts as extruder 3, the PLA one.', true, [0, 4]),
+  supportLayerHeight: num('Support Layer Height (mm)', 0.05, 1, 0.01, 'Thickness of each layer of the supports. It cannot be more than the nozzle diameter of the Support Extruder. When it is the same as Shell Layer Height, PrusaSlicer works out the shell and the supports in one run.', false, [0.05, 0.4]),
   supportSpeed: num('Support Speed (mm/min)', 60, 12000, 10, 'Speed of the print head while it prints the supports.', false, [300, 6000]),
   supportGap: num('Support Gap (mm)', 0, 20, 0.1, 'How far the supports keep from the sides of the object. Closer than about 2 mm, the supports and the walls beside them have to be built up together a layer at a time, with a tool change each time.', false, [0, 5]),
+} as const;
+
+/**
+ * What a Foam Print is closed in with (`EverydayModel.shellConfig`, see foamShells.ts). Without
+ * PrusaSlicer only the wall loops are used, by the built-in walls.
+ */
+export const SHELL_SPECS = {
+  layerHeight: num('Shell Layer Height (mm)', 0.05, 1, 0.01, 'Thickness of each layer of the walls, bottom layers and top layers. Thinner layers follow slopes in finer steps but take longer. It cannot be more than the nozzle diameter.', false, [0.05, 0.4]),
+  perimeters: num('Wall Loops', 1, 20, 1, 'How many loops the walls around the foam have. With PrusaSlicer they are Arachne walls, whose lines get wider or narrower to fill thin parts; without it they are evenly spaced loops one nozzle wide.', true, [1, 6]),
+  bottomLayers: {
+    type: 'boolean',
+    label: 'Bottom Layers',
+    tip: 'Prints PrusaSlicer\'s bottom solid layers: solid infill on every surface that faces down, the one on the bed included. The foam starts on top of them. They need the desktop app with PrusaSlicer.',
+  } as BooleanSpec,
+  bottomSolidLayers: num('Bottom Solid Layers', 1, 50, 1, 'How many bottom solid layers are printed. Each is one Shell Layer Height thick, and all of them together must be thinner than one foam layer.', true, [1, 6]),
+  topLayers: {
+    type: 'boolean',
+    label: 'Top Layers',
+    tip: 'Prints PrusaSlicer\'s top solid layers: solid infill on every surface that faces up, printed onto the foam under it after an ironing pass. They need the desktop app with PrusaSlicer.',
+  } as BooleanSpec,
+  topSolidLayers: num('Top Solid Layers', 1, 50, 1, 'How many top solid layers are printed. Each is one Shell Layer Height thick.', true, [1, 6]),
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SPECS;
 export type RegularKey = keyof typeof REGULAR_SPECS;
 export type SupportKey = keyof typeof SUPPORT_SPECS;
+export type ShellKey = keyof typeof SHELL_SPECS;
 export type ExtruderKey = keyof typeof EXTRUDER_SPECS;
 export type ModelKey = keyof typeof MODEL_SPECS;
 export type InitialKey = keyof typeof INITIAL_SPECS;

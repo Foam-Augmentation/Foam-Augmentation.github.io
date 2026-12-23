@@ -1,11 +1,9 @@
-import * as THREE from 'three';
 import type Printer from '../../printer/Printer';
 import type { PathPoint } from './pathTypes';
 import { DEFAULT_REGULAR_CONFIG } from './regularSlicer';
-import { buildPrusaConfig, formatPrusaIni, parsePrusaGcode, type PrusaConfig } from './prusaGcode';
+import { buildPrusaConfig, type PrusaConfig } from './prusaGcode';
 import { SUPPORT_MODES, SUPPORT_STYLES, type SupportMode, type SupportStyle } from './regularPrintOptions';
-import { loadVendorBundle, partToStl, type PrusaSlicerBridge } from './prusaSlicer';
-import { profileIni } from './prusaProfiles';
+import type { FoamPart, PrusaConnection } from './prusaConnection';
 import { pointInPolygon, supportAreas, type LineSegment, type SupportIslandInput } from '../utils/TreeSlicer';
 
 // ---------------------------------------------------------------------------------------------
@@ -26,6 +24,8 @@ export interface FoamSupportConfig {
     supportThreshold: number;
     /** Index into `printer.extruders` of the extruder that prints the supports. */
     supportExtruder: number;
+    /** Layer height (mm) the supports are sliced and printed at. */
+    supportLayerHeight: number;
     /** Head speed (mm/min) of the support moves. */
     supportSpeed: number;
     /**
@@ -42,6 +42,7 @@ export const DEFAULT_FOAM_SUPPORT_CONFIG: Readonly<FoamSupportConfig> = {
     supportStyle: 'snug',
     supportThreshold: 45,
     supportExtruder: 3,
+    supportLayerHeight: 0.2,
     supportSpeed: 1800,
     supportGap: 2,
 };
@@ -76,22 +77,16 @@ export function validateFoamSupportConfig(printer: Printer, config: FoamSupportC
     if (!Number.isInteger(config.supportExtruder) || !printer.extruders[config.supportExtruder]) {
         fail(`extruder ${config.supportExtruder} does not exist: Printer Settings has ${printer.extruders.length} (numbered from 0).`);
     }
+    const { nozzleDiameter } = printer.extruders[config.supportExtruder];
+    if (!(config.supportLayerHeight > 0 && config.supportLayerHeight <= nozzleDiameter)) {
+        fail(`the layer height must be more than 0 and no more than the support extruder's nozzle diameter, ${nozzleDiameter} mm (it is ${config.supportLayerHeight}).`);
+    }
     if (!Number.isFinite(config.supportSpeed) || config.supportSpeed <= 0) {
         fail(`the support speed must be greater than 0 (it is ${config.supportSpeed}).`);
     }
     if (!Number.isFinite(config.supportGap) || config.supportGap < 0) {
         fail(`the support gap must be 0 or more (it is ${config.supportGap}).`);
     }
-}
-
-/**
- * The layer height (mm) supports are sliced at: half the support extruder's nozzle, to 0.01 mm.
- *
- * @param {number} nozzleDiameter The support extruder's nozzle (mm).
- * @returns {number} The layer height.
- */
-export function supportLayerHeight(nozzleDiameter: number): number {
-    return Math.max(0.05, Math.round(nozzleDiameter * 50) / 100);
 }
 
 /**
@@ -105,13 +100,12 @@ export function supportLayerHeight(nozzleDiameter: number): number {
  * @returns {PrusaConfig} The settings.
  */
 export function buildSupportPrusaConfig(printer: Printer, config: FoamSupportConfig): PrusaConfig {
-    const layer = supportLayerHeight(printer.extruders[config.supportExtruder].nozzleDiameter);
     return {
         ...buildPrusaConfig(printer, {
             ...DEFAULT_REGULAR_CONFIG,
             extruder: config.supportExtruder,
-            layerHeight: layer,
-            firstLayerHeight: layer,
+            layerHeight: config.supportLayerHeight,
+            firstLayerHeight: config.supportLayerHeight,
             perimeters: 1,
             infillDensity: 0,
             topBottomLayers: 0,
@@ -126,6 +120,8 @@ export function buildSupportPrusaConfig(printer: Printer, config: FoamSupportCon
         support_material_contact_distance: '0',
         support_material_bottom_contact_distance: '0',
         support_material_xy_spacing: String(config.supportGap),
+        // Foam cannot bridge, so what PrusaSlicer takes for a bridge needs support like the rest.
+        dont_support_bridges: '0',
     };
 }
 
@@ -234,51 +230,34 @@ export function extractSupportIslands(path: PathPoint[], lineWidth: number): Sup
 }
 
 /** A Foam Print to work out supports for. */
-export interface FoamSupportPart {
-    /** The mesh with its rotation and scale baked in (see getTransformedMesh). */
-    mesh: THREE.Mesh;
-    /** Where it sits on the bed. */
-    offset: THREE.Vector3;
+export interface FoamSupportPart extends FoamPart {
     config: FoamSupportConfig;
-    name: string;
-    objectId: number;
 }
 
 /**
  * Has PrusaSlicer work out the supports of every Foam Print that asks for them. Each object is
- * sliced on its own, with the printer profile chosen in the app (for retraction and the like)
- * under the support settings.
+ * sliced on its own.
  *
- * @param {Printer} printer The printer.
+ * @param {PrusaConnection} prusa The connection to PrusaSlicer. An object with nothing to support
+ *                                gets a note.
  * @param {FoamSupportPart[]} parts The Foam Prints. Those with supports off are skipped.
- * @param {PrusaSlicerBridge} bridge The desktop app's bridge.
- * @param {string[]} [notes] Where to add anything the user should know.
+ * @param {ReadonlyMap<number, PathPoint[]>} [shared] What PrusaSlicer already printed for some of
+ *                                them, by object id (see PrusaConnection.foamPrints).
  * @returns {Promise<Map<number, SupportIsland[]>>} Each object's islands, in printer coordinates, by object id.
  * @throws {Error} If a support setting is invalid, or PrusaSlicer fails.
  */
-export async function sliceFoamSupports(
-    printer: Printer,
-    parts: FoamSupportPart[],
-    bridge: PrusaSlicerBridge,
-    notes: string[] = [],
-): Promise<Map<number, SupportIsland[]>> {
+export async function sliceFoamSupports(prusa: PrusaConnection, parts: FoamSupportPart[], shared?: ReadonlyMap<number, PathPoint[]>): Promise<Map<number, SupportIsland[]>> {
+    const { printer } = prusa;
     const result = new Map<number, SupportIsland[]>();
     const wanted = parts.filter(part => part.config.supports !== 'none');
-    if (!wanted.length) return result;
     wanted.forEach(part => validateFoamSupportConfig(printer, part.config, part.name));
 
-    const bundle = await loadVendorBundle(bridge);
-    const vendorIni = bundle ? profileIni(bundle, { printer: printer.prusaPrinterProfile }) : '';
     for (const part of wanted) {
-        const { gcode } = await bridge.slice({
-            parts: [{ name: part.name, stl: partToStl(part) }],
-            ini: formatPrusaIni(buildSupportPrusaConfig(printer, part.config)),
-            ...(vendorIni ? { profileIni: vendorIni } : {}),
-        });
-        const path = parsePrusaGcode(gcode, { extruder: part.config.supportExtruder });
-        const islands = extractSupportIslands(path, printer.extruders[part.config.supportExtruder].nozzleDiameter);
+        const { supportExtruder } = part.config;
+        const path = shared?.get(part.objectId) ?? await prusa.slice(part, buildSupportPrusaConfig(printer, part.config), supportExtruder);
+        const islands = extractSupportIslands(path, printer.extruders[supportExtruder].nozzleDiameter);
         if (!islands.length) {
-            notes.push(`PrusaSlicer found nothing to support under “${part.name}”, so it is printed without supports.`);
+            prusa.notes.push(`PrusaSlicer found nothing to support under “${part.name}”, so it is printed without supports.`);
         }
         result.set(part.objectId, islands);
     }

@@ -92,6 +92,10 @@ describe('plateFingerprint', () => {
         models[0].regularConfig.supports = 'everywhere';
         expect(plateFingerprint(settings(), models)).not.toBe(moved);
 
+        const withoutTopLayers = plateFingerprint(settings(), models);
+        models[1].shellConfig = { layerHeight: 0.1, perimeters: 2, bottomLayers: false, bottomSolidLayers: 2, topLayers: true, topSolidLayers: 2 };
+        expect(plateFingerprint(settings(), models)).not.toBe(withoutTopLayers);
+
         expect(plateFingerprint({ ...settings(), bedTemp: 65 }, models)).not.toBe(plateFingerprint(settings(), models));
         const extruders = settings();
         extruders.extruders[0].nozzleDiameter = 0.6;

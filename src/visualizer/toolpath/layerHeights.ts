@@ -33,6 +33,8 @@ export interface ModelContext {
      * a coil's radius away from the wall, so the coils end at it instead of landing on it.
      */
     wallGap?: number;
+    /** The layer height (mm) of the model's shell, if it has its own. */
+    shellLayerHeight?: number;
     /** The width (mm) of a line of the model's walls. Set with `wallGap`. */
     wallLineWidth?: number;
     /**
@@ -54,7 +56,7 @@ export interface ModelContext {
 export interface LayerHeights {
     /** Nozzle diameter times die swelling for each extruder (by index), which turns a point's hStar into its ZOffset. */
     threadDiameters: number[];
-    /** The layer height (mm) shell regions were sliced at. */
+    /** The layer height (mm) of shell regions, for models that do not have their own (see ModelContext). */
     shellLayerHeight: number;
     /** The surface to drape the layers over. Leave it out for flat layers. */
     surface?: {

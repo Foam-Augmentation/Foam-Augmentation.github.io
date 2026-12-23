@@ -7,8 +7,9 @@ import { addSensingIntersectionGeo } from '../toolpath/addSensingIntersectionGeo
 import { MAX_COPIES, duplicateModel, importAugmentSTL, importBumpMesh, importSvgGradient } from '../loaders/modelLoader';
 import { AnyModel, disposeModel, syncAuxTransforms } from './modelActions';
 import { addButton, addFolderWithTip, addParam, createDeleteButton, folderTitleElement, hideTooltips, setTip } from './guiHelpers';
-import { INITIAL_OFFSET_SPEC, INITIAL_SPECS, KIND_SPEC, MODEL_SPECS, PRUSA_ONLY_REGULAR_KEYS, REGULAR_SPECS, SUPPORT_SPECS, InitialKey, ModelKey, RegularKey, SupportKey } from './paramSpecs';
+import { INITIAL_OFFSET_SPEC, INITIAL_SPECS, KIND_SPEC, MODEL_SPECS, PRUSA_ONLY_REGULAR_KEYS, REGULAR_SPECS, SHELL_SPECS, SUPPORT_SPECS, InitialKey, ModelKey, RegularKey, ShellKey, SupportKey } from './paramSpecs';
 import { DEFAULT_FOAM_SUPPORT_CONFIG } from '../toolpath/foamSupports';
+import { DEFAULT_FOAM_SHELL_CONFIG } from '../toolpath/foamShells';
 import { notify } from './notify';
 import { getPrusaSlicerBridge, isPrusaSlicerAvailable } from '../toolpath/prusaSlicer';
 import { dropMeshToBed, placementChanged } from './placement';
@@ -45,6 +46,9 @@ const regularControlUpdaters = new WeakMap<EverydayModel, () => void>();
 
 /** Per model: re-applies which of its Foam Print support controls are enabled. */
 const supportControlUpdaters = new WeakMap<EverydayModel, () => void>();
+
+/** Per model: re-applies which of its Foam Print shell controls are enabled. */
+const shellControlUpdaters = new WeakMap<EverydayModel, () => void>();
 
 /** Sensing parameter → the foam parameter it overrides. */
 const SENSE_TO_FOAM: [ModelKey, ModelKey][] = [
@@ -516,7 +520,7 @@ export function addFoamSupportFolder(
     note.textContent = 'Supports are only printed when the desktop app slices with PrusaSlicer.';
     supportFolder.$children.prepend(note);
 
-    const keys: SupportKey[] = ['supports', 'supportStyle', 'supportThreshold', 'supportGap', 'supportExtruder', 'supportSpeed'];
+    const keys: SupportKey[] = ['supports', 'supportStyle', 'supportThreshold', 'supportGap', 'supportExtruder', 'supportLayerHeight', 'supportSpeed'];
     const controllers = new Map<SupportKey, Controller>();
     keys.forEach(key => controllers.set(key, addParam(supportFolder, config, key, SUPPORT_SPECS[key])));
 
@@ -535,7 +539,52 @@ export function addFoamSupportFolder(
 }
 
 /**
- * Keeps the regular-print and support folders in step with whether PrusaSlicer is available: checks once
+ * Adds the shell of a Foam Print (its walls, bottom layers and top layers) to an everyday model's GUI item.
+ * Only PrusaSlicer makes bottom and top layers, so those are greyed out while it is not available.
+ *
+ * @param modelGUIitem - The GUI folder for the model.
+ * @param modelObj - The everyday model object.
+ */
+export function addFoamShellFolder(
+    modelGUIitem: GUI,
+    modelObj: EverydayModel,
+): void {
+    const config = modelObj.shellConfig ??= { ...DEFAULT_FOAM_SHELL_CONFIG };
+    const shellFolder = addFolderWithTip(
+        modelGUIitem,
+        'Shell',
+        'The walls, bottom layers and top layers that close in the foam, worked out by PrusaSlicer when the desktop app can use it.'
+    );
+    shellFolder.domElement.classList.add('shell-folder');
+
+    // Says why some rows are greyed out; shown only while PrusaSlicer is not available.
+    const note = document.createElement('div');
+    note.className = 'regular-prusa-note';
+    note.textContent = 'Without PrusaSlicer (desktop app), the walls are the built-in ones and there are no bottom or top layers.';
+    shellFolder.$children.prepend(note);
+
+    const keys: ShellKey[] = ['layerHeight', 'perimeters', 'bottomLayers', 'bottomSolidLayers', 'topLayers', 'topSolidLayers'];
+    const controllers = new Map<ShellKey, Controller>();
+    keys.forEach(key => controllers.set(key, addParam(shellFolder, config, key, SHELL_SPECS[key])));
+
+    const updateEnabled = (): void => {
+        const prusa = prusaSlicerAvailable;
+        controllers.get('bottomLayers')?.enable(prusa);
+        controllers.get('bottomSolidLayers')?.enable(prusa && config.bottomLayers);
+        controllers.get('topLayers')?.enable(prusa);
+        controllers.get('topSolidLayers')?.enable(prusa && config.topLayers);
+        note.style.display = prusa ? 'none' : '';
+    };
+    controllers.get('bottomLayers')?.onChange(updateEnabled);
+    controllers.get('topLayers')?.onChange(updateEnabled);
+    shellControlUpdaters.set(modelObj, updateEnabled);
+    updateEnabled();
+
+    shellFolder.close();
+}
+
+/**
+ * Keeps the regular-print, shell and support folders in step with whether PrusaSlicer is available: checks once
  * now, and again whenever the window gets the focus back (PrusaSlicer can be located from the
  * desktop app's Slicer menu, whose file dialog takes the focus). Call once.
  *
@@ -551,6 +600,7 @@ export function watchPrusaSlicerAvailability(visualizer: Visualizer): void {
         visualizer.everydayModelList.forEach(model => {
             regularControlUpdaters.get(model)?.();
             supportControlUpdaters.get(model)?.();
+            shellControlUpdaters.get(model)?.();
         });
     };
     void check();
@@ -656,6 +706,7 @@ function buildModelFolder(
         const everydayModel = modelObj as EverydayModel;
         addRegularPrintFolder(modelGUIitem, everydayModel, visualizer);
         addParamsFolder_EverydayModel(modelGUIitem, everydayModel, visualizer);
+        addFoamShellFolder(modelGUIitem, everydayModel);
         addFoamSupportFolder(modelGUIitem, everydayModel);
         addAugmentFolder(modelGUIitem, everydayModel);
         addBumpsFolder(modelGUIitem, everydayModel);
@@ -732,5 +783,6 @@ export function refreshModelControls(visualizer: Visualizer): void {
         // Which regular-print rows are greyed out depends on the values too (supports on, profile speeds).
         regularControlUpdaters.get(model as EverydayModel)?.();
         supportControlUpdaters.get(model as EverydayModel)?.();
+        shellControlUpdaters.get(model as EverydayModel)?.();
     });
 }

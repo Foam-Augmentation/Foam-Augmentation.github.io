@@ -11,8 +11,9 @@ import {
   parsePreset,
   serializePreset,
 } from './presetFormat';
-import { EXTRUDER_SPECS, INITIAL_SPECS, MODEL_SPECS, REGULAR_SPECS, SETTING_SPECS, SUPPORT_SPECS } from './paramSpecs';
+import { EXTRUDER_SPECS, INITIAL_SPECS, MODEL_SPECS, REGULAR_SPECS, SETTING_SPECS, SHELL_SPECS, SUPPORT_SPECS } from './paramSpecs';
 import { DEFAULT_FOAM_SUPPORT_CONFIG } from '../toolpath/foamSupports';
+import { DEFAULT_FOAM_SHELL_CONFIG } from '../toolpath/foamShells';
 import { DEFAULT_REGULAR_CONFIG } from '../toolpath/regularSlicer';
 
 /** A default extruder, mirroring createDefaultExtruder() in Printer.ts. */
@@ -361,6 +362,30 @@ describe('Foam Print support settings', () => {
     const preset = parsePreset(['presetVersion 3', 'hStar 7'].join('\n'));
     expect(preset.errors).toEqual([]);
     expect(preset.support).toEqual({});
+  });
+});
+
+describe('Foam Print shell settings', () => {
+  it('writes every shell setting of the model, and reads them back', () => {
+    const source = {
+      ...makeModel(),
+      shellConfig: { ...DEFAULT_FOAM_SHELL_CONFIG, perimeters: 3, bottomLayers: true, topLayers: true, topSolidLayers: 4 } as Record<string, unknown>,
+    };
+    const text = serializePreset(makeSettings(), source);
+    for (const key of Object.keys(SHELL_SPECS)) expect(text).toContain(`\nshell.${key} `);
+
+    const preset = parsePreset(text);
+    expect(preset.errors).toEqual([]);
+    expect(hasModelSection(preset)).toBe(true);
+    const restored = { ...makeModel(), shellConfig: { ...DEFAULT_FOAM_SHELL_CONFIG } as Record<string, unknown> };
+    applyPresetToModel(preset, restored);
+    expect(restored.shellConfig).toEqual(source.shellConfig);
+  });
+
+  it('checks each value like a control would, and reads files without shell settings', () => {
+    expect(parsePreset(['shell.perimeters 0', 'shell.topLayers maybe', 'shell.bottomSolidLayers 1.5'].join('\n')).errors).toHaveLength(3);
+    expect(parsePreset('shell.colour red').warnings).toHaveLength(1);
+    expect(parsePreset('hStar 7').shell).toEqual({});
   });
 });
 

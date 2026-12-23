@@ -28,6 +28,7 @@ Nothing here was tested on a physical printer. Visual findings come from DOM mea
 | Foam print order, nozzle shape and coils (C), added 2026-11-17 | 0 | 1 | 3 | 1 | 5 |
 | Moves across the bed in Slice Prints and placement (V), added 2026-11-17 | 2 | 1 | 0 | 0 | 3 |
 | Foam Print supports (F), added 2026-11-22 | 0 | 1 | 4 | 1 | 6 |
+| Foam Print shell from PrusaSlicer (W), added 2026-12-22 | 0 | 1 | 4 | 0 | 5 |
 
 ---
 
@@ -603,3 +604,25 @@ Not review findings. Checked with `npm run typecheck`, `npm test`, a production 
 - The printer starts with four extruders: 2 is TPU (230 °C, idle 70 °C, 1.21 g/cm³) and 3 is PLA (215 °C, idle 70 °C, 1.24 g/cm³). `Support Extruder` and a new Regular Print's `Extruder` start as 3, so Regular Prints are now printed in PLA by extruder 3 instead of by extruder 0, and a plate with Foam and Regular Prints now has a tool change between them. Make sure tools 2 and 3 are loaded with those materials, or change the settings.
 - The foam VTP settings start at V* 0.154 (was 0.15), Edot 35 (was 50), ΔZ 1.2 (was 1.7), H* 5 (was 6) and ΔL 1.3 (was 1.7), and so do the end values of the ramps. Foam printed with the defaults is laid differently.
 - The sensing VTP settings start equal to the foam ones, and a new object's sensing V* is 0.15 instead of 0.16.
+
+## Foam Print shell from PrusaSlicer (2026-12-22)
+
+Not review findings: the walls of a Foam Print now come from PrusaSlicer in the desktop app, with its bottom layers and, if switched on, top layers (described in the README under "How a Foam Print Is Printed" and "Foam Print Shell"). Prompted by the walls of the first purge tower print, whose lines were too far apart. Checked with `npm run typecheck`, `npm test`, a production build, and a box, a ring, a stepped cylinder, an arch with supports, a dome and a thin wall sliced end to end with PrusaSlicer 2.9.6: the plastic in the shell equals PrusaSlicer's, every top layer comes after the foam under it, and the foam path keeps 1.1 mm or more from the nearest wall line. The same holds with the shell in 0.2 mm layers, and one PrusaSlicer run for shell and supports gives the same shell as two runs do, and supports within 1 %. The stepped cylinder was also sliced in the desktop app itself, with bottom and top layers switched on in the panel. The nozzle walk and the head collision check were not run on these. **Nothing has been run on a printer.**
+
+### Open (W)
+
+- [ ] **W1 · P1 · unconfirmed — whether this closes the gaps seen between the wall lines.** The built-in wall lines were 0.4 mm apart, slightly closer than PrusaSlicer's 0.43 mm; the difference is that PrusaSlicer puts about 7 % more plastic in each line. If the lines still do not touch in the next print, too little filament is coming out (filament diameter, temperature, slipping TPU) rather than the lines being in the wrong place.
+- [ ] **W2 · P2 · unconfirmed — the top layers can start up to half a foam layer above or below the top of the foam under them.** Foam layers are `Layer Thickness ΔZ` thick and top layers 0.1 mm, so with the 1.16 mm a new Foam Print starts with, the top layers can have up to 0.58 mm to bridge or to press into. Whether two layers close over the foam needs a print.
+- [ ] **W3 · P2 · read — the foam over bottom layers in the middle of a model can start up to one foam layer above them.** Only the bottom layers on the bed set where the foam layers start; over the underside of an arch, say, they fall where they fall (the same as F1 for supports). On a part printed on an 11° slope with supports, the space between the bottom layers and the foam slice above them is 0.57 mm on average and 1.1 mm at most.
+- [ ] **W4 · P2 · read — the web version keeps the built-in walls, and has no bottom or top layers.** Without PrusaSlicer the part is still half a line larger on each side than the model, so the same file sliced in the web version and in the desktop app differs in size and in foam.
+- [ ] **W5 · P2 · read — the lines of the shell are always 1.125 nozzles wide.** There is no setting for it, and widths set in a PrusaSlicer profile are ignored for the shell.
+
+### Behaviour changes to check before printing
+
+- In the desktop app with PrusaSlicer, the walls of every Foam Print are PrusaSlicer's Arachne walls: 0.45 mm lines about 0.43 mm apart with a 0.4 mm nozzle, wider or narrower where the part is thin, where they were 0.4 mm lines 0.4 mm apart. Each move extrudes what PrusaSlicer worked out for it.
+- The outermost line now lies inside the outline instead of centred on it, so parts are 0.4 mm smaller across than before (the size of the model) and holes 0.4 mm larger.
+- The foam starts about 0.28 mm further inside the outline on every side: the foam path of a 20 mm box, 10 mm tall, is 10 % shorter.
+- `Bottom Layers` is on by default: two solid layers are printed on every surface that faces down, the one on the bed included, and the foam starts on top of them, 0.2 mm higher than before. `Top Layers` is off by default; with it on, the foam under them may lose its last layer, and it is ironed before they are printed. Both also print solid infill behind the walls of shallow slopes: on a part with an 11° slope, all of the slope is at least two layers thick instead of about 77 % of it.
+- `Shell Layer Height` (0.1 mm by default, as before) and `Support Layer Height` (0.2 mm by default) are new settings of each Foam Print. The support layer height was half the support extruder's nozzle before: the same with a 0.4 mm nozzle, but with any other it no longer follows the nozzle.
+- Spans PrusaSlicer would bridge now get supports under a Foam Print too: about 2 % more support on an arch, none on a part with only a slope.
+- `Wall Loops` also sets the number of built-in walls. At 2, the default, those are as before.

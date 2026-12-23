@@ -174,6 +174,7 @@ export function plateFingerprint(settings: object, models: EverydayModel[]): str
             model.mesh.geometry.uuid,
             model.regularConfig,
             model.supportConfig,
+            model.shellConfig,
             model.toolpathConfig,
             model.initialConfig,
             model.initialOffset,

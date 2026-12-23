@@ -31,8 +31,11 @@ import {
     wallOverhang,
     keepAwayFrom,
     buildSupportRegionTree,
+    type ShellLine,
     type SupportIslandInput,
 } from '../utils/TreeSlicer';
+import { extractFoamRegionsInShell, extractShellRegions, type ShellSlice } from '../utils/shellRegions';
+import { DEFAULT_FOAM_SHELL_CONFIG } from './foamShells';
 import { notify } from '../gui/notify';
 import { FEATURE, type PathPoint } from './pathTypes';
 import { buildToolpathPreview } from './toolpathPreview';
@@ -59,8 +62,8 @@ import {
 
 export type { PathPoint, PathRole } from './pathTypes';
 
-/** How many shell (regular, non-foam) perimeters are printed around each layer of a sliced model. */
-const SHELL_LAYER_COUNT = 2;
+/** How far inside the inner face of PrusaSlicer's walls the foam regions are cut, in thread diameters. */
+const FOAM_WALL_GAP = 1.5;
 /** How far (mm) inside a region's edge a scan line that falls exactly on that edge is cut. */
 const SCAN_EDGE_INSET = 1e-6;
 /** Scan line pieces shorter than this (mm) are not printed: the outline only touches the line there. */
@@ -188,6 +191,7 @@ function fillToolpath(
                     ironing: nextPoint.ironing,
                     role: role,
                     layerHeight: nextPoint.layerHeight,
+                    beadArea: nextPoint.beadArea,
                     initialMaterial: nextPoint.initialMaterial,
                     // The points in between are part of the move to nextPoint.
                     objectId: nextPoint.objectId,
@@ -620,55 +624,91 @@ function closestPointOnContour(
     return best;
 }
 
+/** A line of a shell on its way to the path: PrusaSlicer's, or a plain loop of the built-in shell. */
+type PrintableLine = Pick<ShellLine, 'points' | 'closed'> & Partial<ShellLine>;
+
 /**
- * Path for a shell region: the outer contour and each inner contour (stored in holes), each printed
- * as a complete closed loop.
+ * Path for a shell region: its lines as PrusaSlicer worked them out (SliceRegion.shellLines), or
+ * else the outer contour and each inner contour (stored in holes) as closed loops. Walls come
+ * first, then the solid infill of bottom and top layers.
  *
- * The next contour to print is always the one with a segment closest to where the head is. The loop
- * starts on that segment, at the point on it nearest the head, and goes all the way around until it
- * arrives back at the start, so every contour is finished before the next one begins. Points are
- * cloned because makeChunkPath moves them afterwards, and the region's contours are shared with its BVH.
+ * The next line to print is always the one closest to where the head is. A loop starts on its
+ * closest segment, at the point on it nearest the head, and goes all the way around until it
+ * arrives back at the start; an open line starts at its nearest end. Every line is finished
+ * before the next one begins. Points are cloned because makeChunkPath moves them afterwards, and
+ * the region's contours are shared with its BVH.
  *
  * @param {SliceRegion} region The shell region to build the path for.
  * @param {THREE.Vector3} startPoint Where the print head is coming from, in the region's coordinates.
  */
 function makeShellPath(region: SliceRegion, startPoint: THREE.Vector3): PathPoint[] {
     const path: PathPoint[] = [];
-    const remaining = [region.contour, ...region.holes].filter(c => c.length >= 2);
+    const lines: PrintableLine[] = region.shellLines
+        ?? [region.contour, ...region.holes].map(points => ({ points, closed: true }));
     let head = startPoint;
 
-    while (remaining.length) {
-        // Pick the contour with the closest segment to the head.
-        let bestIdx = 0;
-        let best = closestPointOnContour(remaining[0], head);
-        for (let i = 1; i < remaining.length; i++) {
-            const candidate = closestPointOnContour(remaining[i], head);
-            if (candidate.dist < best.dist) {
-                best = candidate;
-                bestIdx = i;
+    for (const solid of [false, true]) {
+        const remaining = lines.filter(line => line.points.length >= 2 && (line.solid ?? false) === solid);
+        while (remaining.length) {
+            // Pick the line closest to the head.
+            let bestIdx = 0;
+            let best = nearestStart(remaining[0], head);
+            for (let i = 1; i < remaining.length; i++) {
+                const candidate = nearestStart(remaining[i], head);
+                if (candidate.dist < best.dist) {
+                    best = candidate;
+                    bestIdx = i;
+                }
             }
+            const { points, closed, beadAreas } = remaining.splice(bestIdx, 1)[0];
+
+            // Every corner to go through, with the plastic laid on the way to it.
+            const stops: { point: THREE.Vector3; beadArea?: number }[] = [{ point: best.point }];
+            if (closed) {
+                // The rest of the segment it starts on, every other segment in order, and the
+                // first part of the segment it started on, to close the loop.
+                for (let k = 0; k < points.length; k++) {
+                    const segment = (best.segIndex + k) % points.length;
+                    stops.push({ point: points[(segment + 1) % points.length], beadArea: beadAreas?.[segment] });
+                }
+                stops.push({ point: best.point, beadArea: beadAreas?.[best.segIndex] });
+            } else if (best.segIndex === 0) {
+                for (let k = 1; k < points.length; k++) stops.push({ point: points[k], beadArea: beadAreas?.[k - 1] });
+            } else {
+                for (let k = points.length - 2; k >= 0; k--) stops.push({ point: points[k], beadArea: beadAreas?.[k] });
+            }
+
+            // Drop consecutive duplicates (e.g. when the closest point lands exactly on a vertex).
+            const deduped = stops.filter((stop, i) => i === 0 || stop.point.distanceToSquared(stops[i - 1].point) > 1e-12);
+
+            deduped.forEach(({ point, beadArea }, i) => {
+                // the first point of each line is a travel, the rest are standard (non-VTP) extrusion
+                const next: PathPoint = { point: new THREE.Vector3(point.x, point.y, region.height), travel: i === 0, regularSegment: i !== 0 };
+                if (i !== 0 && beadArea !== undefined) next.beadArea = beadArea;
+                if (i !== 0 && solid) next.feature = FEATURE.solidInfill;
+                path.push(next);
+            });
+
+            head = deduped[deduped.length - 1].point;
         }
-        const contour = remaining.splice(bestIdx, 1)[0];
-
-        // Start at the closest point on that segment, walk the rest of the segment's end and every
-        // other vertex in order, then come back to the start to close the loop.
-        const loop: THREE.Vector3[] = [best.point];
-        for (let k = 1; k <= contour.length; k++) {
-            loop.push(contour[(best.segIndex + k) % contour.length]);
-        }
-        loop.push(best.point);
-
-        // Drop consecutive duplicates (e.g. when the closest point lands exactly on a vertex).
-        const deduped = loop.filter((p, i) => i === 0 || p.distanceToSquared(loop[i - 1]) > 1e-12);
-
-        deduped.forEach((p, i) => {
-            // the first point of each loop is a travel, the rest are standard (non-VTP) extrusion
-            path.push({ point: p.clone(), travel: i === 0, regularSegment: i !== 0 });
-        });
-
-        head = deduped[deduped.length - 1];
     }
     return path;
+}
+
+/**
+ * Where a line of a shell would be started from: the nearest point on a loop, or the nearest end
+ * of an open line, measured in XY.
+ *
+ * @returns The distance, the point, and the segment it is on. For an open line the segment is 0
+ *          for its first point and its last segment for its last point.
+ */
+function nearestStart(line: PrintableLine, target: THREE.Vector3): { dist: number, segIndex: number, point: THREE.Vector3 } {
+    if (line.closed) return closestPointOnContour(line.points, target);
+    const { points } = line;
+    const ends = [points[0], points[points.length - 1]].map(end => Math.hypot(end.x - target.x, end.y - target.y));
+    return ends[0] <= ends[1]
+        ? { dist: ends[0], segIndex: 0, point: points[0] }
+        : { dist: ends[1], segIndex: points.length - 1, point: points[points.length - 1] };
 }
 
 /**
@@ -873,7 +913,7 @@ function makeChunkPath(
         for (const point of path) {
             point.layer = layer;
             if (!point.travel) {
-                point.feature = region.shell ? (point.ironing ? FEATURE.ironing : FEATURE.shell) : foamFeature;
+                point.feature = region.shell ? (point.ironing ? FEATURE.ironing : point.feature ?? FEATURE.shell) : foamFeature;
             }
         }
 
@@ -893,11 +933,12 @@ function makeChunkPath(
     chunkPath = fillToolpath(chunkPath, fillDist);
 
     if (chunk.shell) {
+        const shellLayerHeight = context?.shellLayerHeight ?? layerHeights.shellLayerHeight;
         for (const point of chunkPath) {
             point.point.add(modelObj.mesh.position);
-            point.point.z += layerHeights.shellLayerHeight;
+            point.point.z += shellLayerHeight;
             if (!point.travel) {
-                point.layerHeight = layerHeights.shellLayerHeight;
+                point.layerHeight = shellLayerHeight;
             }
         }
         return chunkPath;
@@ -1618,6 +1659,12 @@ export interface FoamToolpathOptions {
      * (`supportConfig.supportExtruder`), in turn with the object's foam and walls.
      */
     supports?: Map<number, SupportIslandInput[]>;
+    /**
+     * The walls, bottom layers and top layers of each Foam Print, by object id, as PrusaSlicer worked them
+     * out (see sliceFoamShells). An object without an entry gets the built-in walls: evenly spaced
+     * loops one nozzle wide, with no bottom or top layers.
+     */
+    shells?: Map<number, ShellSlice>;
 }
 
 /**
@@ -1682,7 +1729,6 @@ export function generateFoamToolpath(
     let highestStartHeight = -Infinity;
     let boundaryPath: PathPoint[] = [];
     const models = new Map<EverydayModel, ModelContext>();
-    const shellLayerHeight = printer.shellLayerHeight;
     // Whether a support is printed by another extruder than the foam's, so tools are changed.
     let supportToolChanges = false;
 
@@ -1733,35 +1779,54 @@ export function generateFoamToolpath(
         printer.updateParameters(modelObj.toolpathConfig);
 
         // --- 1. Slice mesh into layers and extract regions ---
-        const layers = sliceMeshIntoLayers(transformedMesh, modelObj.toolpathConfig.deltaZ);
+        const deltaZ = modelObj.toolpathConfig.deltaZ;
         const allRegions: SliceRegion[] = [];
         const foamEdgeSpacing = printer.threadDiameter(0);
-        for (const { z, segments } of layers) {
-            pushAll(allRegions, extractRegionsFromLayer(z, segments, foamEdgeSpacing, SHELL_LAYER_COUNT));
+        const shell = options.shells?.get(modelObj.objectId);
+        const { perimeters: wallLoops, layerHeight: shellLayerHeight } = modelObj.shellConfig ?? { ...DEFAULT_FOAM_SHELL_CONFIG, layerHeight: printer.shellLayerHeight };
+        assertPositive(shellLayerHeight, `Shell layer height of "${modelObj.name}"`);
+        context.shellLayerHeight = shellLayerHeight;
+        // The foam rests on the bottom layers the model stands on, so its layers start that much higher.
+        const foamStart = shell ? shell.bottomSolidLayers * shell.layerHeight : 0;
+        if (foamStart > deltaZ - LAYER_INDEX_TOLERANCE) {
+            throw new Error(`The bottom layers of "${modelObj.name}" (${foamStart.toFixed(2)} mm) must be thinner than one foam layer (${deltaZ} mm). Lower Bottom Solid Layers or Shell Layer Height.`);
         }
 
-        // Shells are regular extrusions, sliced at their own layer height (printer.shellLayerHeight).
-        const shellLineWidth = printer.extruders[0].nozzleDiameter;
-        const shellLayers = sliceMeshIntoLayers(transformedMesh, shellLayerHeight);
-        for (const { z, segments } of shellLayers) {
-            pushAll(allRegions, extractShellRegionsFromLayer(z, segments, shellLineWidth, SHELL_LAYER_COUNT));
+        // Shells are regular extrusions, sliced at their own layer height.
+        let shellLineWidth: number;
+        if (shell) {
+            shellLineWidth = shell.lineWidth;
+            // The foam regions are cut this far inside the inner face of the walls PrusaSlicer made:
+            // the room the built-in walls leave, too. It is what the foam's coils have before they
+            // are on the wall.
+            context.wallGap = foamEdgeSpacing * FOAM_WALL_GAP;
+            const { regions, levels } = extractShellRegions(transformedMesh, shell);
+            pushAll(allRegions, extractFoamRegionsInShell(transformedMesh, shell, levels, deltaZ, context.wallGap));
+            pushAll(allRegions, regions);
+        } else {
+            shellLineWidth = printer.extruders[0].nozzleDiameter;
+            // The foam regions are cut (wallLoops + 1) spacings inside the outline, and the
+            // innermost shell line is centred (wallLoops - 1) line widths inside it, so its
+            // inner face is half a line width further in. What is between the two is the room the
+            // foam's coils have before they are on the wall.
+            context.wallGap = Math.max(0, foamEdgeSpacing * (wallLoops + 1) - shellLineWidth * (wallLoops - 0.5));
+            for (const { z, segments } of sliceMeshIntoLayers(transformedMesh, deltaZ)) {
+                pushAll(allRegions, extractRegionsFromLayer(z, segments, foamEdgeSpacing, wallLoops));
+            }
+            for (const { z, segments } of sliceMeshIntoLayers(transformedMesh, shellLayerHeight)) {
+                pushAll(allRegions, extractShellRegionsFromLayer(z, segments, shellLineWidth, wallLoops));
+            }
         }
-
-        // The foam regions are cut (SHELL_LAYER_COUNT + 1) spacings inside the outline, and the
-        // innermost shell line is centred (SHELL_LAYER_COUNT - 1) line widths inside it, so its
-        // inner face is half a line width further in. What is between the two is the room the
-        // foam's coils have before they are on the wall.
-        context.wallGap = Math.max(0, foamEdgeSpacing * (SHELL_LAYER_COUNT + 1) - shellLineWidth * (SHELL_LAYER_COUNT - 0.5));
         context.wallLineWidth = shellLineWidth;
 
-        // A shell line is one nozzle diameter wide, and is held up by the line below it as long
-        // as it is no more than half its width to the side of it.
-        const wallLean = printer.extruders[0].nozzleDiameter / 2;
-        const regionTree = buildRegionTree(allRegions, modelObj.toolpathConfig.deltaZ, wallLean);
+        // A shell line is held up by the line below it as long as it is no more than half its
+        // width to the side of it.
+        const wallLean = shellLineWidth / 2;
+        const regionTree = buildRegionTree(allRegions, deltaZ, wallLean);
 
         // That inset only keeps the foam off the wall at the bottom of its layer; a wall that leans
         // over the foam is further in higher up in the layer.
-        const layerOf = (z: number) => Math.floor((z - bbox.min.z + LAYER_INDEX_TOLERANCE) / modelObj.toolpathConfig.deltaZ);
+        const layerOf = (z: number) => Math.floor((z - bbox.min.z - foamStart + LAYER_INDEX_TOLERANCE) / deltaZ);
         context.wallOverhangs = findWallOverhangs(regionTree, layerOf, wallLean);
         regionTree.forEach(root => {
             const height = root.region.height + modelObj.mesh.position.z
@@ -1808,8 +1873,7 @@ export function generateFoamToolpath(
                 ? shellLayerHeight
                 : foamClearance(region, modelObj, minZ, settingsOf(region.extruder), threadDiameters).nozzleHeight,
             thickness: region => region.support ? region.support.thickness : region.shell ? shellLayerHeight : stackDeltaZ,
-            // A shell line is one nozzle diameter wide; foam is as wide as its coils, from a path
-            // that is kept away from the walls.
+            // Foam is as wide as its coils, from a path that is kept away from the walls.
             reach: region => region.support
                 ? supportLineWidth / 2
                 : region.shell
@@ -1830,7 +1894,7 @@ export function generateFoamToolpath(
         undefined,
         {
             threadDiameters: printer.extruders.map((_, i) => printer.threadDiameter(i)),
-            shellLayerHeight,
+            shellLayerHeight: printer.shellLayerHeight,
             models,
         },
         // Changing to the support tool and back is what the purge tower is for. A tower placed

@@ -51,6 +51,13 @@ export interface PathPoint {
      */
     layerHeight?: number;
     /**
+     * The cross-section (mm^2) of plastic a regular or ironing segment lays, when PrusaSlicer
+     * worked it out (the shell of a Foam Print). When left out the emitter assumes a line one
+     * nozzle wide and `layerHeight` high. Unlike `extrusion` it does not depend on how long the
+     * move is, and the move is still one of the app's own.
+     */
+    beadArea?: number;
+    /**
      * The head speed (mm/min) of a regular segment or a travel. When left out the emitter uses
      * the active extruder's travel speed, as it always has. Ignored by ironing and foam moves.
      */
@@ -99,7 +106,7 @@ export const FEATURE = {
     initialFoam: 'Initial foam',
     /** A foam layer printed with the sensing parameters. */
     sensingFoam: 'Sensing foam',
-    /** The regular extrusions that wall in a foam print. */
+    /** The walls of a foam print. The solid infill of its bottom and top layers is `solidInfill`. */
     shell: 'Shell',
     /** A pass that retraces the shell to smooth it. (Not PrusaSlicer's "Ironing" of top surfaces.) */
     ironing: 'Shell ironing',

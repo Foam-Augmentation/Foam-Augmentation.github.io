@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { Gradient } from '../loaders/modelLoader'
 import type { RegularPrintConfig } from '../toolpath/regularSlicer';
 import type { FoamSupportConfig } from '../toolpath/foamSupports';
+import type { FoamShellConfig } from '../toolpath/foamShells';
 
 /**
  * Represents a GUI item, typically a folder from a GUI library.
@@ -156,6 +157,11 @@ export interface EverydayModel extends BasicModel {
      * app makes has one; left out, the object has no supports.
      */
     supportConfig?: FoamSupportConfig;
+    /**
+     * What the object is closed in with while `kind` is `foam`: its walls, bottom layers and top layers (see
+     * foamShells.ts). Every object the app makes has one; left out, it is the default.
+     */
+    shellConfig?: FoamShellConfig;
 
     /** Mesh highlighting foam areas, for visualization. */
     highlightFoamMesh?: THREE.Mesh;

@@ -278,7 +278,8 @@ export default class Printer {
   /** Head speed (mm/min) for toolchange moves. */
   public toolchangeTravelSpeed: number;
   /**
-   * Layer height (mm) the foam shell is sliced and printed at. Its extrusion is worked out from
+   * Layer height (mm) the foam shell is sliced and printed at, for a model that does not have its
+   * own (`shellConfig.layerHeight`). Its extrusion is worked out from
    * this height, so thinner shell layers get proportionally less plastic.
    */
   public shellLayerHeight: number;
@@ -961,6 +962,7 @@ ${APP_ACCELERATION}
    * @param {number} flow Multiplier on the amount of filament extruded.
    * @param {number} [speed] Head speed in mm/min. Defaults to the extruder's travel speed.
    * @param {number} [layerHeight] The layer height in mm. Defaults to half the nozzle diameter.
+   * @param {number} [ownBeadArea] The line's cross-section in mm^2, if it is already known.
    * @returns  {string} The gcode to print the segment.
    */
   private extrudeRegularSegment(
@@ -970,10 +972,11 @@ ${APP_ACCELERATION}
     flow: number = 1,
     speed?: number,
     layerHeight?: number,
+    ownBeadArea?: number,
   ): string {
     const extruder = this.requireExtruder(extruderIndex);
     // bead cross-section = extrusion width (nozzle diameter * dieswell) * layer height
-    const beadArea = extruder.dieSwelling * extruder.nozzleDiameter * (layerHeight ?? this.regularLayerHeight(extruderIndex));
+    const beadArea = ownBeadArea ?? extruder.dieSwelling * extruder.nozzleDiameter * (layerHeight ?? this.regularLayerHeight(extruderIndex));
     const crossSection = Math.PI * Math.pow(this.diameter_filament / 2, 2);
     const filamentPerMM = (beadArea / crossSection) ;
     const dist = this.norm(p0, p1);
@@ -1171,13 +1174,13 @@ ${APP_ACCELERATION}
         );
       } else if (point.ironing && !this.testSweep) {
         body_gcode.push(
-          this.extrudeRegularSegment(lastTarget, currentPoint, extruder, IRONING_FLOW, IRONING_SPEED, point.layerHeight)
+          this.extrudeRegularSegment(lastTarget, currentPoint, extruder, IRONING_FLOW, IRONING_SPEED, point.layerHeight, point.beadArea)
         );
       } else if (point.regularSegment && !this.testSweep) {
         body_gcode.push(
           // point.speed is undefined for every toolpath that does not set it, which keeps the
           // extruder's travel speed as the default.
-          this.extrudeRegularSegment(lastTarget, currentPoint, extruder, 1, point.speed, point.layerHeight)
+          this.extrudeRegularSegment(lastTarget, currentPoint, extruder, 1, point.speed, point.layerHeight, point.beadArea)
         );
       } else if (point.travel || this.testSweep) {
         body_gcode.push(

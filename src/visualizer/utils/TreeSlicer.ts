@@ -20,11 +20,11 @@ const MIN_AREA = 3;
 // MIN_AREA in Clipper's scaled integer units, which is what Clipper path areas are measured in.
 const MIN_AREA_SCALED = MIN_AREA * CLIPPER_SCALE * CLIPPER_SCALE;
 // How far (mm) a rounded offset corner may deviate from a true arc; sets how many vertices an arc gets.
-const ARC_TOLERANCE = 0.01;
+export const ARC_TOLERANCE = 0.01;
 // Clipper's miter limit. Only applies to mitered joins, but the offsetter still needs a value.
-const CLIPPER_MITER_LIMIT = 2;
+export const CLIPPER_MITER_LIMIT = 2;
 // The first and last slicing planes sit this far inside the mesh, so no plane lies exactly on a flat top or bottom.
-const SLICE_Z_EPSILON = 0.00001;
+export const SLICE_Z_EPSILON = 0.00001;
 // Segment endpoints closer than this are treated as the same point when stitching segments into contours.
 const SEGMENT_CONNECT_TOLERANCE = 0.00001;
 // Contours are closed loops, so edges shorter than this are degenerate and get dropped when
@@ -41,8 +41,11 @@ const DEFAULT_WALL_OVERHANG = 0.2;
 const WALL_SAMPLE_SPACING = 1;
 // A region can only be the parent of a region that is less than this many layers above it.
 const MAX_PARENT_GAP_LAYERS = 1.5;
+// Top layers rest on foam whose slice is up to this many layers below them. Foam is left out where they
+// start in the lower half of its layer, so the foam under them can end half a layer short of them.
+const MAX_TOP_LAYER_GAP = 1.5;
 // Extra inset added to the foam region inside a shell so the two never share an edge exactly.
-const SHELL_OFFSET_PADDING = 0.0001;
+export const SHELL_OFFSET_PADDING = 0.0001;
 // The base contour used for brims is cut this far above the lowest point of the mesh.
 const BASE_CONTOUR_Z_OFFSET = 0.01;
 // Boundary (brim) contours are lifted by this much after being moved to the model's position.
@@ -71,6 +74,12 @@ export interface SliceRegion {
     footprint?: PolygonWithHoles;
     /** For a shell region: where its wall is (see ShellWall). */
     wall?: ShellWall;
+    /**
+     * For a shell region PrusaSlicer worked out: the lines to print. The contour and holes then
+     * only say where those lines are: an open line is in them as a ring that runs along it and
+     * back. Without it, the contour and each hole are printed as loops one nozzle wide.
+     */
+    shellLines?: ShellLine[];
     /** For a region of a Foam Print's supports: what PrusaSlicer prints there (see SupportPrint). */
     support?: SupportPrint;
 }
@@ -84,6 +93,20 @@ export interface SupportPrint {
     path: PathPoint[];
     /** How thick (mm) its layer is: the moves are printed this far above the region's height. */
     thickness: number;
+}
+
+/** One line of a shell, as PrusaSlicer worked it out. Its width can change along the way (Arachne). */
+export interface ShellLine {
+    /** The corners of the line, in a model's own coordinates. A closed line does not repeat its first. */
+    points: THREE.Vector3[];
+    /** Whether the line runs back to where it started. */
+    closed: boolean;
+    /** The width (mm) of the line from each point to the next. A closed line has one for the way back too. */
+    widths: number[];
+    /** The cross-section (mm^2) of plastic laid from each point to the next, in step with `widths`. */
+    beadAreas: number[];
+    /** Whether it is part of the solid infill of a bottom or top layer rather than of a wall. */
+    solid: boolean;
 }
 
 /**
@@ -221,12 +244,14 @@ function pushTrianglePlaneSegment(
  *
  * @param {THREE.Mesh} mesh The mesh to slice into layers.
  * @param {number} deltaZ How far apart each layer should be. Must be positive.
+ * @param {number} [firstPlane] How far (mm) above the bottom of the mesh the first layer is cut.
  * @returns {{ z: number, segments: LineSegment[] }[]} The list of layers.
  * @throws {Error} If deltaZ is not a positive, finite number, or would give an absurd number of layers.
  */
 export function sliceMeshIntoLayers(
   mesh: THREE.Mesh,
-  deltaZ: number
+  deltaZ: number,
+  firstPlane: number = 0,
 ): { z: number, segments: LineSegment[] }[] {
     assertPositiveStep(deltaZ, 'Layer thickness (deltaZ)');
 
@@ -234,7 +259,7 @@ export function sliceMeshIntoLayers(
     geometry.computeBoundingBox();
     const bbox = geometry.boundingBox!;
 
-    const minZ = bbox.min.z + SLICE_Z_EPSILON;
+    const minZ = bbox.min.z + SLICE_Z_EPSILON + firstPlane;
     const maxZ = bbox.max.z - SLICE_Z_EPSILON;
     const layers: { z: number, segments: LineSegment[] }[] = [];
 
@@ -1109,13 +1134,16 @@ export function buildRegionTree(
     for (const node of regularNodes) {
         // Built once for the region, and only if a shell comes near it.
         let boundaryBVH: SliceRegionBVHNode | undefined;
-        for (const layer of [node.layer, node.layer + 1]) {
+        for (const layer of [node.layer, node.layer + 1, node.layer + 2]) {
             const shells = shellsByLayer.get(layer);
             if (!shells) continue;
             for (const shellNode of shells) {
                 if (!checkOverlap(shellNode.region, node.region)) continue;
                 const dz = shellNode.region.height - node.region.height;
-                if (dz < -HEIGHT_EPSILON || dz > layerHeight + HEIGHT_EPSILON) continue;
+                // Top layers can start further above the foam that holds them up than a wall does.
+                const hasSolidInfill = shellNode.region.shellLines?.some(line => line.solid) ?? false;
+                const reachUp = (hasSolidInfill ? MAX_TOP_LAYER_GAP : 1) * layerHeight;
+                if (dz < -HEIGHT_EPSILON || dz > reachUp + HEIGHT_EPSILON) continue;
                 boundaryBVH ??= buildSliceRegionBVH(getBoundarySegments(node.region.contour, node.region.holes));
                 //check to see if the shell depends on this region
                 if (shellRestsOnRegion(shellNode.region, node.region, wallsBelow.get(shellNode)!, wallOverhang, boundaryBVH)) {
@@ -1676,7 +1704,7 @@ function insertAt<T>(list: T[], index: number, items: T[]): T[] {
  * @param {{ x: number, y: number }[]} loop The contour. Only x and y are used, so 3D points work too.
  * @returns {ClipperLib.IntPoint[]} The clipper path.
  */
-function toClipperPath(
+export function toClipperPath(
   loop: { x: number; y: number }[]
 ): ClipperLib.IntPoint[] {
   return loop.map(pt => ({
@@ -2277,7 +2305,7 @@ export function getBaseContour(mesh: THREE.Mesh): { start: THREE.Vector3; end: T
  * @param {number} offset How far to offset by, in mm.
  * @returns {ClipperLib.Paths} Every resulting path. Outers have a positive area, holes a negative one.
  */
-function executeOffset(
+export function executeOffset(
   paths: ClipperLib.Path[],
   offset: number
 ): ClipperLib.Paths {
@@ -2499,7 +2527,7 @@ export function subtractRegions(regions: SliceRegion[], cutters: SliceRegion[]):
  * @param {PolygonWithHoles[]} polygons The polygons. They are not modified.
  * @returns {ClipperLib.Paths} Their paths, in Clipper's scaled units.
  */
-function areaPaths(polygons: PolygonWithHoles[]): ClipperLib.Paths {
+export function areaPaths(polygons: PolygonWithHoles[]): ClipperLib.Paths {
   const paths: ClipperLib.Paths = [];
   const add = (contour: THREE.Vector3[], counterClockwise: boolean) => {
     if (contour.length < 3) return;
@@ -2537,7 +2565,7 @@ function samePaths(a: ClipperLib.Paths, b: ClipperLib.Paths): boolean {
  * @param {number} z The height to give the points.
  * @returns {PolygonWithHoles[]} The polygons. Every contour, holes included, is wound counter clockwise.
  */
-function polygonsFromPaths(solution: ClipperLib.Paths, z: number): PolygonWithHoles[] {
+export function polygonsFromPaths(solution: ClipperLib.Paths, z: number): PolygonWithHoles[] {
   const toContour = (path: ClipperLib.Path) =>
     fromClipperPath(path).map(pt => new THREE.Vector3(pt.x, pt.y, z));
   const polygons: { polygon: PolygonWithHoles; area: number }[] = [];

@@ -6,6 +6,7 @@ import type { EverydayModel, ToolpathConfig } from '../types/modelTypes';
 import type { PathPoint } from './pathTypes';
 import { parsePrusaGcode } from './prusaGcode';
 import type { PrusaSliceRequest, PrusaSlicerBridge } from './prusaSlicer';
+import { PrusaConnection } from './prusaConnection';
 import { DEFAULT_REGULAR_CONFIG } from './regularSlicer';
 import { generateFoamToolpath } from './generateFoamToolpath';
 import { buildPrintGcode } from './buildGcode';
@@ -13,7 +14,6 @@ import {
     DEFAULT_FOAM_SUPPORT_CONFIG,
     buildSupportPrusaConfig,
     extractSupportIslands,
-    sliceFoamSupports,
     validateFoamSupportConfig,
     type FoamSupportConfig,
 } from './foamSupports';
@@ -106,10 +106,10 @@ describe('extractSupportIslands', () => {
 describe('support settings', () => {
     const on: FoamSupportConfig = { ...DEFAULT_FOAM_SUPPORT_CONFIG, supports: 'buildplate', supportStyle: 'grid', supportThreshold: 30 };
 
-    it('slices with supports on, touching the object, at half the support nozzle', () => {
+    it('slices with supports on, touching the object, at the layer height asked for', () => {
         const printer = new Printer();
         printer.extruders[3].nozzleDiameter = 0.6;
-        expect(buildSupportPrusaConfig(printer, on)).toMatchObject({
+        expect(buildSupportPrusaConfig(printer, { ...on, supportLayerHeight: 0.3 })).toMatchObject({
             support_material: '1',
             support_material_buildplate_only: '1',
             support_material_style: 'grid',
@@ -118,6 +118,8 @@ describe('support settings', () => {
             support_material_xy_spacing: '2',
             nozzle_diameter: '0.6',
             layer_height: '0.3',
+            // Foam cannot bridge.
+            dont_support_bridges: '0',
         });
     });
 
@@ -130,6 +132,7 @@ describe('support settings', () => {
         const printer = new Printer();
         expect(() => validateFoamSupportConfig(printer, { ...on, supportExtruder: 7 }, 'arch')).toThrow(/extruder 7/);
         expect(() => validateFoamSupportConfig(printer, { ...on, supportGap: -1 }, 'arch')).toThrow(/gap/);
+        expect(() => validateFoamSupportConfig(printer, { ...on, supportLayerHeight: 0.5 }, 'arch')).toThrow(/layer height/);
         expect(() => validateFoamSupportConfig(printer, on, 'arch')).not.toThrow();
     });
 });
@@ -147,7 +150,7 @@ function fakeBridge(gcode: string): PrusaSlicerBridge & { requests: PrusaSliceRe
     };
 }
 
-describe('sliceFoamSupports', () => {
+describe('PrusaConnection.supports', () => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10));
     const part = (objectId: number, config: Partial<FoamSupportConfig>) => ({
         mesh, offset: new THREE.Vector3(), name: `part ${objectId}`, objectId,
@@ -156,7 +159,7 @@ describe('sliceFoamSupports', () => {
 
     it('slices the objects that ask for supports, one at a time', async () => {
         const bridge = fakeBridge(LAYER_GCODE);
-        const result = await sliceFoamSupports(new Printer(), [part(1, { supports: 'everywhere' }), part(2, {})], bridge);
+        const result = await new PrusaConnection(new Printer(), bridge).supports([part(1, { supports: 'everywhere' }), part(2, {})]);
         expect(bridge.requests).toHaveLength(1);
         expect(bridge.requests[0].ini).toContain('support_material_buildplate_only = 0');
         expect([...result.keys()]).toEqual([1]);
@@ -164,10 +167,10 @@ describe('sliceFoamSupports', () => {
     });
 
     it('says so when there is nothing to support', async () => {
-        const notes: string[] = [];
-        const result = await sliceFoamSupports(new Printer(), [part(1, { supports: 'buildplate' })], fakeBridge(''), notes);
+        const prusa = new PrusaConnection(new Printer(), fakeBridge(''));
+        const result = await prusa.supports([part(1, { supports: 'buildplate' })]);
         expect(result.get(1)).toEqual([]);
-        expect(notes).toHaveLength(1);
+        expect(prusa.notes).toHaveLength(1);
     });
 });
 
